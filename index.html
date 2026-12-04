@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ko" data-screen="home">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>미니 통장</title>
+  <meta name="description" content="귀여운 친구들과 함께 쓰는 나만의 용돈 기입장">
+  <meta name="theme-color" content="#FFF8F1">
+  <meta name="color-scheme" content="light">
+  <meta name="format-detection" content="telephone=no">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="미니 통장">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <!-- Fonts load without blocking the first paint; system fonts are used until they arrive (or offline). -->
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Dodum&family=Jua&display=swap" media="print" onload="this.media='all'">
+  <link rel="stylesheet" href="css/app.css">
+  <link rel="modulepreload" href="js/app.js">
+</head>
+<body>
+  <div id="boot" class="boot" aria-live="polite">
+    <div class="boot__card">
+      <img class="boot__img boot__img--bounce" src="assets/img/mouse.png" alt="" width="112" height="112">
+      <p class="boot__title">통장 여는 중<span class="boot__dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span></p>
+      <p class="boot__hint" id="boot-hint"></p>
+    </div>
+    <noscript>
+      <p class="boot__noscript">미니 통장은 자바스크립트가 켜져 있어야 열 수 있어요.</p>
+    </noscript>
+  </div>
+
+  <div id="app" class="app"></div>
+  <div id="tabbar-slot"></div>
+  <div id="overlay-root"></div>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+
+  <script>
+    // Watchdog: if the app modules can't load at all (very old browser, broken download),
+    // show a friendly message instead of an endless loading screen.
+    (function () {
+      function fail() {
+        if (window.__mtBootDone) return;
+        var hint = document.getElementById('boot-hint');
+        if (!hint) return;
+        hint.textContent = '앱을 여는 데 문제가 있어요. 인터넷을 확인하고 새로고침 해주세요. 그래도 안 되면 크롬이나 삼성 인터넷 최신 버전으로 열어주세요.';
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn btn--primary btn--md boot__retry';
+        b.textContent = '새로고침';
+        b.onclick = function () { location.reload(); };
+        hint.parentNode.appendChild(b);
+      }
+      window.__mtBootFail = fail;
+      setTimeout(fail, 20000);
+    })();
+  </script>
+  <script type="module">
+    import('./js/app.js').catch(function (err) {
+      console.error(err);
+      if (window.__mtBootFail) window.__mtBootFail();
+    });
+  </script>
+  <script nomodule>
+    document.getElementById('boot-hint').textContent = '이 브라우저는 너무 오래돼서 미니 통장을 열 수 없어요. 크롬이나 삼성 인터넷으로 열어주세요.';
+  </script>
+</body>
+</html>
