@@ -83,7 +83,10 @@ export const ERROR_MESSAGES = Object.freeze({
   INVALID_MISSION_POINTS: '미션 포인트는 0부터 100,000까지 정할 수 있어.',
   INVALID_DAYS: '요일을 다시 골라줘.',
   INVALID_CHALLENGE: '도전 시간은 1분부터 180분까지 정할 수 있어.',
-  MISSION_LIMIT: '미션은 30개까지 만들 수 있어.',
+  MISSION_LIMIT: '미션은 30개까지 만들 수 있어. 안 하는 미션을 지우면 새로 만들 수 있어.',
+  MISSION_STORE_FULL: '미션을 너무 많이 만들었어. 지운 미션을 되살리거나 쉬고 있는 미션을 다시 써볼래?',
+  MISSION_DELETED: '지운 미션이야. 미션 관리의 ‘지운 미션’에서 되살리면 다시 할 수 있어.',
+  MISSION_NOT_DELETED: '이 미션은 지워지지 않았어. 미션 목록에 그대로 있어.',
   MISSION_INACTIVE: '지금 쉬고 있는 미션이야.',
   USE_TIMER: '도전 미션은 타이머로 해줘!',
   NOT_CHALLENGE: '타이머가 없는 미션이야.',
@@ -183,6 +186,13 @@ function applyOps(state, ops) {
     else if (op.type === 'clear') map.clear();
   }
 }
+
+/**
+ * A soft-deleted mission (`deletedAt` set). `deletedAt` alone decides: an older app version open in
+ * another tab sees a deleted mission as a paused one and could switch it back on (active: true);
+ * it still counts as deleted here.
+ */
+const isDeletedMission = (m) => Boolean(m && m.deletedAt);
 
 function isBlob(v) {
   return typeof Blob !== 'undefined' && v instanceof Blob;
@@ -614,6 +624,20 @@ class Store {
     return m;
   }
 
+  /** A mission that is not deleted (soft delete: `deletedAt` set). */
+  #liveMission(id) {
+    const m = this.#mission(id);
+    if (isDeletedMission(m)) fail('MISSION_DELETED');
+    return m;
+  }
+
+  /** Missions in use (active + paused), i.e. not deleted. */
+  #liveMissionCount() {
+    let n = 0;
+    for (const m of this.#s.missions.values()) if (!isDeletedMission(m)) n++;
+    return n;
+  }
+
   #activeGoal(id) {
     const g = this.#s.goals.get(id);
     if (!g || g.deletedAt) fail('GOAL_NOT_FOUND');
@@ -750,21 +774,34 @@ class Store {
     return clone(this.#s.categories.get(id)) ?? null;
   }
 
-  getMissions({ includeInactive = false } = {}) {
-    return [...this.#s.missions.values()].filter((m) => includeInactive || m.active).sort(byOrder).map(clone);
+  getMissions({ includeInactive = false, includeDeleted = false } = {}) {
+    return [...this.#s.missions.values()]
+      .filter((m) => (includeDeleted || !isDeletedMission(m)) && (includeInactive || (m.active && !isDeletedMission(m))))
+      .sort(byOrder)
+      .map(clone);
   }
 
+  /** Any mission by id, deleted ones included (they carry `deletedAt`), so history can show names. */
   getMission(id) {
     return clone(this.#s.missions.get(id)) ?? null;
   }
 
-  getMissionsForDate(dateKey) {
+  /** Deleted missions, the most recently deleted first. */
+  getDeletedMissions() {
+    return [...this.#s.missions.values()]
+      .filter(isDeletedMission)
+      .sort((a, b) => cmp(b.deletedAt, a.deletedAt) || byOrder(a, b))
+      .map(clone);
+  }
+
+  getMissionsForDate(dateKey, { includeDeleted = false } = {}) {
     const { logIndex } = this.#derived();
     const wd = isValidDateKey(dateKey) ? weekday(dateKey) : -1;
     return [...this.#s.missions.values()]
+      .filter((m) => includeDeleted || !isDeletedMission(m))
       .sort(byOrder)
       .map((m) => ({ m, log: logIndex.get(`${m.id}|${dateKey}`) || null }))
-      .filter(({ m, log }) => m.active || log)
+      .filter(({ m, log }) => (m.active && !isDeletedMission(m)) || log)
       .map(({ m, log }) => ({
         mission: clone(m),
         log: clone(log),
@@ -1247,7 +1284,8 @@ class Store {
 
   addMission(data = {}) {
     return this.#run(async () => {
-      if (this.#s.missions.size >= 30) fail('MISSION_LIMIT');
+      if (this.#liveMissionCount() >= LIMITS.missionsMax) fail('MISSION_LIMIT');
+      if (this.#s.missions.size >= LIMITS.missionsStoredMax) fail('MISSION_STORE_FULL');
       const f = this.#missionFields({ ...data, points: data.points ?? 0 }, null);
       const order = Math.max(-1, ...[...this.#s.missions.values()].map((m) => m.order)) + 1;
       const mission = {
@@ -1261,7 +1299,7 @@ class Store {
 
   updateMission(id, patch = {}) {
     return this.#run(async () => {
-      const cur = this.#mission(id);
+      const cur = this.#liveMission(id);
       const next = this.#missionFields(patch || {}, cur);
       const timer = this.#meta('activeTimer');
       if (timer && timer.missionId === id && next.challengeMinutes !== cur.challengeMinutes) fail('TIMER_RUNNING');
@@ -1272,7 +1310,7 @@ class Store {
 
   setMissionActive(id, active) {
     return this.#run(async () => {
-      const cur = this.#mission(id);
+      const cur = this.#liveMission(id);
       if (typeof active !== 'boolean') fail('INVALID_OPTION');
       const next = { ...cur, active };
       const ops = [put('missions', next)];
@@ -1288,8 +1326,11 @@ class Store {
       if (!Array.isArray(ids) || new Set(ids).size !== ids.length || !ids.every((id) => this.#s.missions.has(id))) {
         fail('INVALID_ORDER');
       }
+      if (ids.some((id) => isDeletedMission(this.#s.missions.get(id)))) fail('MISSION_DELETED');
       const listed = new Set(ids);
-      const rest = [...this.#s.missions.values()].filter((m) => !listed.has(m.id)).sort(byOrder).map((m) => m.id);
+      // Deleted missions are left untouched (restoreMission puts a mission back at the end).
+      const rest = [...this.#s.missions.values()].filter((m) => !listed.has(m.id) && !isDeletedMission(m))
+        .sort(byOrder).map((m) => m.id);
       const ops = [...ids, ...rest].map((id, i) => put('missions', { ...this.#s.missions.get(id), order: i }));
       await this.#commit(ops, 'reorderMissions');
     });
@@ -1297,7 +1338,7 @@ class Store {
 
   completeMission(missionId, dateKey) {
     return this.#run(async () => {
-      const mission = this.#mission(missionId);
+      const mission = this.#liveMission(missionId);
       if (!mission.active) fail('MISSION_INACTIVE');
       if (mission.challengeMinutes != null) fail('USE_TIMER');
       const today = this.todayKey();
@@ -1319,6 +1360,8 @@ class Store {
 
   undoMission(missionId, dateKey) {
     return this.#run(async () => {
+      // A deleted mission's logs are history: restore the mission first to undo one.
+      if (isDeletedMission(this.#s.missions.get(missionId))) fail('MISSION_DELETED');
       const today = this.todayKey();
       const date = dateKey ?? today;
       if (date !== today) fail('UNDO_TODAY_ONLY');
@@ -1334,7 +1377,7 @@ class Store {
 
   startChallenge(missionId) {
     return this.#run(async () => {
-      const mission = this.#mission(missionId);
+      const mission = this.#liveMission(missionId);
       if (!mission.active) fail('MISSION_INACTIVE');
       if (mission.challengeMinutes == null) fail('NOT_CHALLENGE');
       if (this.#meta('activeTimer')) fail('TIMER_RUNNING');
@@ -1355,7 +1398,9 @@ class Store {
       const today = this.todayKey();
       const ops = [metaPut('activeTimer', null)];
       let reason = null;
-      if (!mission || !limitSec) reason = 'missing';
+      // deleteMission clears the timer of its mission; a timer left on a deleted mission (only possible
+      // through an older app version in another tab) earns nothing.
+      if (!mission || !limitSec || isDeletedMission(mission)) reason = 'missing';
       else if (this.#derived().logIndex.has(`${mission.id}|${today}`)) reason = 'already_done';
       // The device clock went back after the start: the real duration is unknown, so no reward.
       else if (elapsedMs < 0) reason = 'clock';
@@ -1374,6 +1419,44 @@ class Store {
       const rewards = this.#finalizeRewards(ops, { stickers: [info], points: mission.points });
       await this.#commit(ops, 'finishChallenge', { constraintCode: 'ALREADY_DONE' });
       return { success: true, reason: null, elapsedSec, limitSec, log: clone(log), rewards };
+    });
+  }
+
+  /**
+   * Soft delete: the record stays (its logs, points, stickers and badges keep pointing to it) with
+   * `deletedAt` and `active: false`, so an older app version simply shows it as a paused mission.
+   * Its running challenge timer is cleared in the same transaction.
+   */
+  deleteMission(id) {
+    return this.#run(async () => {
+      const cur = this.#liveMission(id);
+      const next = { ...cur, active: false, deletedAt: this.#nowISO() };
+      const ops = [put('missions', next)];
+      const timer = this.#meta('activeTimer');
+      if (timer && timer.missionId === id) ops.push(metaPut('activeTimer', null));
+      await this.#commit(ops, 'deleteMission');
+      return { mission: clone(next) };
+    });
+  }
+
+  /** Undo deleteMission. The mission comes back paused (`active: false`) at the end of the list. */
+  restoreMission(id) {
+    return this.#run(async () => {
+      const cur = this.#mission(id);
+      if (!isDeletedMission(cur)) fail('MISSION_NOT_DELETED');
+      if (this.#liveMissionCount() >= LIMITS.missionsMax) fail('MISSION_LIMIT');
+      const { deletedAt, ...rest } = cur; // drop the field: the record looks like it never was deleted
+      let order = -1;
+      for (const m of this.#s.missions.values()) if (!isDeletedMission(m) && m.order > order) order = m.order;
+      const next = { ...rest, active: false, order: Math.max(order + 1, 0) };
+      const ops = [put('missions', next)];
+      // It comes back paused, and a paused mission never has a running timer (setMissionActive(false)
+      // clears it too). A timer can only be left on a deleted mission by an older app version in
+      // another tab; finishing it would otherwise reward a paused mission.
+      const timer = this.#meta('activeTimer');
+      if (timer && timer.missionId === id) ops.push(metaPut('activeTimer', null));
+      await this.#commit(ops, 'restoreMission');
+      return { mission: clone(next) };
     });
   }
 

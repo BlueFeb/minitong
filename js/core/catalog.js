@@ -136,6 +136,8 @@ export const LIMITS = Object.freeze({
   missionNameMax: 16,
   missionNoteMax: 30,
   missionPointsMax: 100_000,
+  missionsMax: 30, // missions in use (active + paused); deleted ones do not count
+  missionsStoredMax: 200, // every stored mission record, deleted ones included
   challengeMinutesMin: 1,
   challengeMinutesMax: 180,
   goalNameMax: 12,

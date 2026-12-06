@@ -9,7 +9,7 @@ import {
 } from '../ui/components.js';
 import { play } from '../ui/sound.js';
 import { store } from '../core/store.js';
-import { addDays, weekRange, eachDay } from '../core/dates.js';
+import { addDays, weekRange, eachDay, dateKeyOfISO } from '../core/dates.js';
 import { MISSION_ICONS, LIMITS } from '../core/catalog.js';
 
 // ------------------------------------------------------------------ screen styles
@@ -84,6 +84,9 @@ const CSS = `
 .m-num-row .input { width: 120px; flex: none; text-align: right; font-family: var(--font-title); font-size: 20px; }
 .m-row-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 .m-manage-row.is-inactive .list-row__title { color: var(--text-soft); }
+.m-deleted > summary { color: var(--text-soft); }
+.m-deleted .list-row__title { color: var(--text-soft); }
+.m-delete-zone { display: flex; flex-direction: column; gap: 10px; }
 `;
 function ensureStyle() {
   if (document.getElementById(STYLE_ID)) return;
@@ -256,7 +259,8 @@ export default {
 
     function normalCard({ mission, log, scheduled }) {
       const done = !!log;
-      return card({ class: ['m-card', done ? 'is-done' : ''], dataset: { mission: mission.id } },
+      // card() wraps `class` in an array itself, so it must be a string here (an array became "m-card,is-done").
+      return card({ class: done ? 'm-card is-done' : 'm-card', dataset: { mission: mission.id } },
         cardTop(mission, scheduled, done),
         done
           ? doneRow(mission, log)
@@ -355,6 +359,12 @@ export default {
 
       const timer = store.getActiveTimer();
       const items = store.getMissionsForDate(today);
+      // A timer whose mission is not listed (deleted: only possible through an older app version in
+      // another tab) still gets its card, so it can be finished or stopped instead of blocking new ones.
+      if (timer && !items.some((x) => x.mission.id === timer.missionId)) {
+        const tm = store.getMission(timer.missionId);
+        if (tm && isChallenge(tm)) items.push({ mission: tm, log: null, scheduled: false });
+      }
       // A running challenge always shows at the top of today's list.
       const isMain = (x) => x.scheduled || !!x.log || (timer && timer.missionId === x.mission.id);
       const main = items.filter(isMain);
@@ -468,8 +478,55 @@ export default {
     }
 
     // ---------------------------------------------------------------- manage sheet
+    function deletedRow(m, onRestored) {
+      const day = dateKeyOfISO(m.deletedAt); // 'YYYY-MM-DD' or null
+      const sub = day ? `${Number(day.slice(5, 7))}월 ${Number(day.slice(8, 10))}일에 지웠어` : pointsLabel(m.points);
+      return h('li', { class: ['list-row', 'm-manage-row', 'm-deleted-row'], dataset: { mission: m.id } },
+        h('span', { class: 'list-row__icon' }, icon(m.icon, 22)),
+        h('div', { class: 'list-row__main' },
+          h('span', { class: 'list-row__title' }, m.name),
+          h('span', { class: 'list-row__sub' }, sub)),
+        h('div', { class: 'm-row-actions' },
+          button('되살리기', {
+            variant: 'soft', size: 'sm', icon: 'refresh', className: 'm-restore', ariaLabel: `${m.name} 되살리기`,
+            onClick: async () => {
+              await store.restoreMission(m.id);
+              ctx.toast(`‘${m.name}’ 미션을 되살렸어! 쉬는 미션에 있어.`, { type: 'success' });
+              if (onRestored) onRestored(m.id);
+            },
+          }),
+        ),
+      );
+    }
+
     function openManage() {
       const list = h('ul', { class: 'list' });
+      let deletedOpen = false;
+      const deletedTitle = h('span', { class: 'grow' }, '');
+      const deletedList = h('ul', { class: 'list' });
+      const deletedBox = h('details', { class: 'm-rest m-deleted' },
+        h('summary', null, icon('trash', 20), deletedTitle, icon('chevron-down', 20)),
+        h('div', { class: 'm-rest__body stack-sm' },
+          h('p', { class: 'm-hint' }, '되살린 미션은 ‘쉬고 있는 미션’으로 돌아가. 했던 기록은 그대로 있어.'),
+          deletedList),
+      );
+      deletedBox.addEventListener('toggle', () => { deletedOpen = deletedBox.open; });
+      // After 되살리기 / 미션 지우기 the button that had focus is gone (the lists redraw): keep focus in
+      // this sheet instead of losing it to <body> (screen readers would jump to the page start).
+      const focusIn = (el) => { if (el && el.isConnected) { try { el.focus({ preventScroll: true }); } catch { /* ignore */ } } };
+      const afterDelete = () => focusIn(deletedBox.querySelector('summary'));
+      const afterRestore = (id) => {
+        if (!deletedBox.hidden) { focusIn(deletedBox.querySelector('summary')); return; }
+        const row = [...list.querySelectorAll('.m-manage-row')].find((r) => r.dataset.mission === id);
+        focusIn(row && (row.querySelector('.m-reactivate') || row.querySelector('button')));
+      };
+      const drawDeleted = () => {
+        const deleted = store.getDeletedMissions();
+        deletedBox.hidden = deleted.length === 0;
+        deletedBox.open = deletedOpen && deleted.length > 0;
+        deletedTitle.textContent = `지운 미션 (${formatNumber(deleted.length)})`;
+        append(clear(deletedList), ...deleted.map((m) => deletedRow(m, afterRestore)));
+      };
       const drawList = () => {
         const all = store.getMissions({ includeInactive: true });
         const active = all.filter((m) => m.active);
@@ -486,7 +543,7 @@ export default {
                 variant: 'soft', size: 'sm', className: 'm-reactivate',
                 onClick: async () => { await store.setMissionActive(m.id, true); ctx.toast(`‘${m.name}’ 미션을 다시 시작해!`, { type: 'success' }); },
               }),
-              iconButton('edit', { label: `${m.name} 고치기`, variant: 'tint', onClick: () => openEditor(m) }),
+              iconButton('edit', { label: `${m.name} 고치기`, variant: 'tint', onClick: () => openEditor(m, { onDeleted: afterDelete }) }),
             ),
           );
         };
@@ -495,6 +552,7 @@ export default {
           inactive.length ? h('li', { class: 'list-row' }, h('span', { class: 'muted small' }, '쉬고 있는 미션')) : null,
           ...inactive.map(row),
         );
+        drawDeleted();
       };
       drawList();
       const off = ctx.onStoreChange(drawList);
@@ -504,12 +562,13 @@ export default {
         content: h('div', { class: 'stack' },
           button('새 미션 만들기', { variant: 'primary', icon: 'plus', block: true, className: 'm-new', onClick: () => openEditor(null) }),
           list,
-          h('p', { class: 'm-hint' }, `미션은 ${LIMITS.missionNameMax}글자까지 이름을 지을 수 있어. 안 하는 미션은 ‘쉬게 하기’로 숨길 수 있어.`),
+          h('p', { class: 'm-hint' }, `미션은 ${LIMITS.missionNameMax}글자까지 이름을 지을 수 있어. 안 하는 미션은 ‘쉬게 하기’로 숨기거나, 고치기에서 지울 수 있어.`),
+          deletedBox,
         ),
       });
     }
 
-    function openEditor(mission) {
+    function openEditor(mission, { onDeleted = null } = {}) {
       const isNew = !mission;
       const m = mission || { name: '', note: null, icon: 'star', points: 100, days: [], challengeMinutes: null, active: true };
       let iconSel = m.icon;
@@ -621,6 +680,21 @@ export default {
             s.close();
             ctx.toast('미션을 쉬게 했어.');
           };
+          // Soft delete: the mission's logs, points, stickers and badges all stay (store.deleteMission).
+          const remove = async () => {
+            const timer = store.getActiveTimer();
+            const running = timer && timer.missionId === mission.id;
+            const ok = await ctx.confirm({
+              title: `‘${mission.name}’ 미션을 지울까?`,
+              message: `지금까지 받은 포인트랑 스티커, 기록은 그대로 남아. 지운 미션은 아래 ‘지운 미션’에서 되살릴 수 있어.${running ? ' 지금 하던 도전은 멈춰.' : ''}`,
+              okLabel: '지우기', cancelLabel: '그냥 둘래', danger: true, characterId: 'kong',
+            });
+            if (!ok) return;
+            await store.deleteMission(mission.id);
+            s.close();
+            if (onDeleted) onDeleted();
+            ctx.toast(`‘${mission.name}’ 미션을 지웠어.`);
+          };
           return h('div', { class: 'stack-lg' },
             field('미션 이름', 'm-name', nameIn, h('div', { class: 'row-between' }, nameErr, nameCount)),
             field('그림 고르기', null, h('div', { class: 'm-icons', role: 'group', 'aria-label': '미션 그림' }, iconBtns)),
@@ -636,6 +710,10 @@ export default {
             field('메모 (안 써도 돼)', 'm-note', noteIn),
             button(isNew ? '만들기' : '저장하기', { variant: 'primary', size: 'lg', block: true, icon: 'check', className: 'm-save', onClick: save }),
             !isNew && mission.active ? button('이 미션 쉬게 하기', { variant: 'danger', block: true, icon: 'moon', className: 'm-deactivate', onClick: rest }) : null,
+            !isNew ? h('div', { class: 'm-delete-zone' },
+              h('hr', { class: 'divider' }),
+              button('미션 지우기', { variant: 'danger', block: true, icon: 'trash', className: 'm-delete', onClick: remove }),
+            ) : null,
           );
         },
       });

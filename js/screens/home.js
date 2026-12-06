@@ -95,7 +95,7 @@ function missionCard(today) {
   const allDone = total > 0 && done === total;
   // A running 번개 목욕-style challenge: remind the child that the timer is still going (review L14).
   const timer = store.getActiveTimer();
-  const timerMission = timer ? store.getMissions({ includeInactive: true }).find((m) => m.id === timer.missionId) : null;
+  const timerMission = timer ? store.getMission(timer.missionId) : null; // any mission, deleted ones included
   if (timer) {
     return card({ class: 'stack-sm home-timer-card', style: { ...tintStyle('kong'), padding: '14px' } },
       h('p', { class: 'card__title' },

@@ -323,20 +323,32 @@ export function validateBackup(obj) {
     else if (have.kind !== def.kind) c.err(`categories(${def.id})`, '기본 분류 종류가 달라요');
   }
 
-  const missions = eachRecord(c, d, 'missions', (r, p) => ({
-    id: c.id(`${p}.id`, r.id),
-    name: c.str(`${p}.name`, r.name, { min: 1, max: LIMITS.storedNameMax }),
-    note: r.note == null ? null : c.str(`${p}.note`, r.note, { max: LIMITS.missionNoteMax }),
-    icon: MISSION_ICONS.includes(r.icon) ? r.icon : 'star',
-    points: c.int(`${p}.points`, r.points, 0, LIMITS.missionPointsMax),
-    days: normalizeDays(c, `${p}.days`, r.days),
-    challengeMinutes: r.challengeMinutes == null ? null
-      : c.int(`${p}.challengeMinutes`, r.challengeMinutes, LIMITS.challengeMinutesMin, LIMITS.challengeMinutesMax),
-    active: c.bool(`${p}.active`, r.active, true),
-    order: Number.isSafeInteger(r.order) ? r.order : 0,
-    createdAt: c.iso(`${p}.createdAt`, r.createdAt),
-  }));
+  const missions = eachRecord(c, d, 'missions', (r, p) => {
+    const rec = {
+      id: c.id(`${p}.id`, r.id),
+      name: c.str(`${p}.name`, r.name, { min: 1, max: LIMITS.storedNameMax }),
+      note: r.note == null ? null : c.str(`${p}.note`, r.note, { max: LIMITS.missionNoteMax }),
+      icon: MISSION_ICONS.includes(r.icon) ? r.icon : 'star',
+      points: c.int(`${p}.points`, r.points, 0, LIMITS.missionPointsMax),
+      days: normalizeDays(c, `${p}.days`, r.days),
+      challengeMinutes: r.challengeMinutes == null ? null
+        : c.int(`${p}.challengeMinutes`, r.challengeMinutes, LIMITS.challengeMinutesMin, LIMITS.challengeMinutesMax),
+      active: c.bool(`${p}.active`, r.active, true),
+      order: Number.isSafeInteger(r.order) ? r.order : 0,
+      createdAt: c.iso(`${p}.createdAt`, r.createdAt),
+    };
+    // Soft-deleted mission (v1.0.3+). The field is written only when set, so a backup without it
+    // (older versions, or a mission that was never deleted) gives exactly the same record as before.
+    // A deleted mission is always paused: repair rather than reject, the meaning is unambiguous.
+    const deletedAt = c.isoOrNull(`${p}.deletedAt`, r.deletedAt);
+    if (deletedAt) {
+      rec.active = false;
+      rec.deletedAt = deletedAt;
+    }
+    return rec;
+  });
   const missionIds = new Set(missions.map((m) => m.id));
+  const deletedMissionIds = new Set(missions.filter((m) => m.deletedAt).map((m) => m.id));
 
   const goals = eachRecord(c, d, 'goals', (r, p) => {
     const icon = normalizeGoalIcon(r.icon);
@@ -501,7 +513,9 @@ export function validateBackup(obj) {
     };
   });
 
-  if (meta.activeTimer && !missionIds.has(meta.activeTimer.missionId)) meta.activeTimer = null;
+  if (meta.activeTimer && (!missionIds.has(meta.activeTimer.missionId) || deletedMissionIds.has(meta.activeTimer.missionId))) {
+    meta.activeTimer = null; // deleteMission clears its timer; a file that still has one is repaired the same way
+  }
 
   // Derived invariants (only meaningful if the records themselves are fine)
   if (c.errors.length === 0) {

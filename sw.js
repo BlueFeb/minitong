@@ -2,7 +2,7 @@
 // IMPORTANT: bump VERSION whenever ANY shell/screen/core/asset file changes, otherwise installed
 // apps keep serving the old cached copy (cache-first). Add every new file to PRECACHE.
 
-const VERSION = 'v1.0.2'; // = 'v' + APP_VERSION in js/ui/version.js
+const VERSION = 'v1.0.3'; // = 'v' + APP_VERSION in js/ui/version.js
 const SHELL_CACHE = `minitong-shell-${VERSION}`;
 const FONT_CACHE = 'minitong-fonts-v1';
 const KEEP = [SHELL_CACHE, FONT_CACHE];
