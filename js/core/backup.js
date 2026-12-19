@@ -3,10 +3,11 @@
 
 import {
   BADGE_MAP, CATEGORY_ICONS, CHARACTER_MAP, DEFAULT_CATEGORIES, DEFAULT_NICKNAME, DEFAULT_SETTINGS,
-  GOAL_IMAGE_MAP, LIMITS, MISSION_ICONS, STICKER_MAP,
+  GOAL_IMAGE_MAP, LIMITS, MISSION_ICONS,
 } from './catalog.js';
 import { isValidDateKey, isValidMonthKey } from './dates.js';
 import { checkInvariants, computeBalances, isIntInRange, isValidAmount } from './money.js';
+import { defaultAlbumModel, isValidStickerKey } from './rewards.js';
 
 export const BACKUP_APP = 'minitong';
 export const BACKUP_SCHEMA = 1;
@@ -147,26 +148,29 @@ const isNonEmptyId = (v) => typeof v === 'string' && v.length > 0 && v.length <=
 /** Text length in code points: the same unit the store uses (an emoji counts as 1). */
 const textLength = (s) => Array.from(s).length;
 
-/** Shape check for a StickerRef: { type: 'catalog', key } | { type: 'custom', id }. Returns normalized or null. */
-export function normalizeStickerRef(ref) {
+/**
+ * Shape check for a StickerRef: { type: 'catalog', key } | { type: 'custom', id }. Returns normalized or null.
+ * Catalog keys: any album sticker or glitter key (`isValidStickerKey`, 1.1.0); `model` = album model (tests).
+ */
+export function normalizeStickerRef(ref, model = defaultAlbumModel()) {
   if (!isObj(ref)) return null;
-  if (ref.type === 'catalog' && STICKER_MAP.has(ref.key)) return { type: 'catalog', key: ref.key };
+  if (ref.type === 'catalog' && isValidStickerKey(ref.key, model)) return { type: 'catalog', key: ref.key };
   if (ref.type === 'custom' && isNonEmptyId(ref.id)) return { type: 'custom', id: ref.id };
   return null;
 }
 
 /** Goal icon: StickerRef or { type: 'image', key: 'moneybag'|'coin' }. */
-export function normalizeGoalIcon(icon) {
+export function normalizeGoalIcon(icon, model = defaultAlbumModel()) {
   if (isObj(icon) && icon.type === 'image' && GOAL_IMAGE_MAP.has(icon.key)) return { type: 'image', key: icon.key };
-  return normalizeStickerRef(icon);
+  return normalizeStickerRef(icon, model);
 }
 
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 
 /** Decoration item → normalized (numbers clamped into range) or null if unusable. */
-export function normalizeDecorationItem(item) {
+export function normalizeDecorationItem(item, model = defaultAlbumModel()) {
   if (!isObj(item)) return null;
-  const ref = normalizeStickerRef(item.ref);
+  const ref = normalizeStickerRef(item.ref, model);
   if (!ref) return null;
   const nums = ['x', 'y', 'scale', 'rot'].map((k) => item[k]);
   if (!nums.every((n) => typeof n === 'number' && Number.isFinite(n))) return null;
@@ -289,10 +293,12 @@ export function metaRecords(meta) {
 
 /**
  * Validate and normalize a parsed backup object. Pure: no I/O, no Date.now().
+ * Sticker keys (awards, transaction stickers, decorations, goal icons) are checked with
+ * `isValidStickerKey` against `model` (default: js/core/albums.js).
  * @returns {{ ok: boolean, errors: string[], data: object|null }} data: records per store
  *   (blobs still as data URLs; unknown fields dropped; defaults filled).
  */
-export function validateBackup(obj) {
+export function validateBackup(obj, { model = defaultAlbumModel() } = {}) {
   const c = new Checker();
   if (!isObj(obj) || obj.app !== BACKUP_APP) {
     return { ok: false, errors: ['미니 통장 백업 파일이 아니에요.'], data: null };
@@ -351,7 +357,7 @@ export function validateBackup(obj) {
   const deletedMissionIds = new Set(missions.filter((m) => m.deletedAt).map((m) => m.id));
 
   const goals = eachRecord(c, d, 'goals', (r, p) => {
-    const icon = normalizeGoalIcon(r.icon);
+    const icon = normalizeGoalIcon(r.icon, model);
     if (!icon) c.err(`${p}.icon`, '아이콘이 올바르지 않아요');
     return {
       id: c.id(`${p}.id`, r.id),
@@ -376,7 +382,7 @@ export function validateBackup(obj) {
 
   const stickerAwards = eachRecord(c, d, 'stickerAwards', (r, p) => ({
     id: c.id(`${p}.id`, r.id),
-    key: STICKER_MAP.has(r.key) ? r.key : (c.err(`${p}.key`, '알 수 없는 스티커예요'), r.key),
+    key: isValidStickerKey(r.key, model) ? r.key : (c.err(`${p}.key`, '알 수 없는 스티커예요'), r.key),
     source: c.oneOf(`${p}.source`, r.source, AWARD_SOURCES),
     createdAt: c.iso(`${p}.createdAt`, r.createdAt),
   }));
@@ -414,7 +420,7 @@ export function validateBackup(obj) {
       goalId,
       date: c.date(`${p}.date`, r.date),
       memo: c.str(`${p}.memo`, r.memo, { max: LIMITS.memoMax, def: '' }),
-      sticker: r.sticker == null ? null : normalizeStickerRef(r.sticker),
+      sticker: r.sticker == null ? null : normalizeStickerRef(r.sticker, model),
       link,
       createdAt,
       updatedAt: r.updatedAt === undefined ? createdAt : c.iso(`${p}.updatedAt`, r.updatedAt),
@@ -503,7 +509,7 @@ export function validateBackup(obj) {
     let decoration = [];
     if (r.decoration !== undefined) {
       if (!Array.isArray(r.decoration) || r.decoration.length > LIMITS.decorationMax) c.err(`${p}.decoration`, '꾸미기 정보가 올바르지 않아요');
-      else decoration = r.decoration.map(normalizeDecorationItem).filter(Boolean);
+      else decoration = r.decoration.map((item) => normalizeDecorationItem(item, model)).filter(Boolean);
     }
     return {
       month: r.month,

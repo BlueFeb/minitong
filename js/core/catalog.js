@@ -117,6 +117,10 @@ export const BADGES = freezeAll([
   { key: 'mission_100', name: '미션 100번', description: '미션을 100번 해냈어요', target: 100 },
   { key: 'bath_5', name: '번개 목욕 5번', description: '번개 목욕을 5번 성공했어요', target: 5 },
   { key: 'review_done', name: '한 달 돌아보기', description: '한 달 돌아보기를 끝냈어요', target: 1 },
+  // 1.1.0 sticker albums (derived from owned stickers; any album kind counts for album_1/album_5)
+  { key: 'album_1', name: '첫 판 완성', description: '스티커 판 하나를 다 모았어요', target: 1 },
+  { key: 'album_5', name: '다섯 판 완성', description: '스티커 판 다섯 개를 다 모았어요', target: 5 },
+  { key: 'season_1', name: '계절 판 완성', description: '계절 스티커 판을 다 모았어요', target: 1 },
 ]);
 export const BADGE_MAP = new Map(BADGES.map((b) => [b.key, b]));
 

@@ -6,6 +6,7 @@
 import { h, svg, clear, wrapNum, formatWon, formatDateKo } from '../ui/dom.js';
 import {
   speech, card, pill, button, iconButton, amountInput, stickerImg, emptyState, icon, guard,
+  stickerPicker, ownedStickerGroups,
 } from '../ui/components.js';
 import { play } from '../ui/sound.js';
 import { store } from '../core/store.js';
@@ -45,9 +46,15 @@ const CSS = `
 .s-goal__saved { font-family: var(--font-title); font-size: 22px; color: var(--c-dotori-text); }
 .s-goal__btns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
 .s-goal__btns--done { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
-.s-icons { display: grid; grid-template-columns: repeat(auto-fill, minmax(54px, 1fr)); gap: 8px; max-height: 236px; overflow-y: auto; padding: 4px; }
-.s-icon-opt { min-height: 54px; border-radius: 16px; border: 2px solid var(--line); background: #fff; display: inline-flex; align-items: center; justify-content: center; padding: 4px; }
-.s-icon-opt[aria-pressed="true"] { background: var(--c-dotori-bg); border-color: #5BB592; box-shadow: inset 0 0 0 1px #5BB592; }
+.s-icons {
+  max-height: 268px; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+  padding: 0 8px 4px; border-radius: 16px; box-shadow: inset 0 0 0 2px var(--line); --spk-bg: #fff;
+}
+.s-icons .spk-head { padding-top: 8px; }
+.s-icons .spk-tile.s-icon-opt { background: #F4FBF7; }
+.s-icons .spk-tile.s-icon-opt[aria-pressed="true"] { background: var(--c-dotori-bg); border-color: #2F8A68; box-shadow: inset 0 0 0 1px #2F8A68; }
+.s-icon-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.s-icon-now { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; color: var(--text-soft); }
 .s-sheet-max { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 16px; background: var(--c-dotori-bg); }
 .s-sheet-max b { font-family: var(--font-title); font-weight: 400; font-size: 19px; color: var(--c-dotori-text); white-space: nowrap; }
 .s-fill-row { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -220,19 +227,24 @@ export default {
       const priceErr = h('p', { class: 'field__error', 'aria-live': 'polite' });
       const price = amountInput({ value: goal ? goal.price : 0, max: LIMITS.goalPriceMax, label: '가격', onChange: () => { priceErr.textContent = ''; } });
 
-      const options = [
-        ...GOAL_IMAGES.map((g) => ({ ref: { type: 'image', key: g.key }, name: g.name })),
-        ...store.getStickerCatalog().map((s) => ({ ref: { type: 'catalog', key: s.key }, name: s.name })),
-        ...store.getCustomStickers().map((c, i) => ({ ref: { type: 'custom', id: c.id }, name: `내가 만든 스티커 ${i + 1}` })),
-      ];
-      const iconBtns = options.map((o) => {
-        const b = h('button', { type: 'button', class: 's-icon-opt', 'aria-pressed': String(sameRef(o.ref, iconSel)), 'aria-label': o.name },
-          stickerImg(o.ref, 40, { alt: '' }));
-        b.addEventListener('click', () => {
-          iconSel = o.ref;
-          iconBtns.forEach((x, i) => x.setAttribute('aria-pressed', String(sameRef(options[i].ref, iconSel))));
-        });
-        return b;
+      // Goal pictures: 기본 그림 + every owned sticker grouped by album (newest first) + 내가 만든.
+      // (1.1.0: only owned stickers; a goal that already uses another picture keeps it, listed first.)
+      const baseItems = GOAL_IMAGES.map((g) => ({ ref: { type: 'image', key: g.key }, name: g.name }));
+      const groups = [{ id: 'images', title: '기본 그림', items: baseItems }, ...ownedStickerGroups({ custom: 'first' })];
+      const listed = (ref) => groups.some((g) => g.items.some((it) => sameRef(it.ref, ref)));
+      if (iconSel && !listed(iconSel)) {
+        let name = '지금 그림';
+        try { name = store.resolveSticker(iconSel).name || name; } catch { /* keep */ }
+        baseItems.unshift({ ref: iconSel, name });
+      }
+      const iconNow = h('span', { class: 's-icon-now' });
+      const showIconNow = () => {
+        iconNow.replaceChildren('고른 그림', stickerImg(iconSel, 32, { alt: '', eager: true }));
+      };
+      showIconNow();
+      const iconPicker = stickerPicker({
+        groups, selected: iconSel, size: 40, label: '목표 그림', tileClass: 's-icon-opt',
+        onPick: (ref) => { iconSel = ref; iconPicker.setSelected(ref); showIconNow(); },
       });
 
       const dateIn = h('input', { class: 'input', id: 's-goal-due', type: 'date', min: today, value: goal && goal.dueDate ? goal.dueDate : '' });
@@ -240,6 +252,7 @@ export default {
 
       ctx.sheet({
         title: isNew ? '목표 만들기' : '목표 고치기',
+        onClose: () => iconPicker.dispose(),
         content: (s) => {
           const save = async () => {
             const name = nameIn.value.trim();
@@ -273,8 +286,8 @@ export default {
               h('label', { class: 'field__label', for: 's-goal-name' }, '갖고 싶은 것'),
               nameIn, h('div', { class: 'row-between' }, nameErr, counter)),
             h('div', { class: 'field' }, h('p', { class: 'field__label' }, '가격'), price, priceErr),
-            h('div', { class: 'field' }, h('p', { class: 'field__label' }, '그림 고르기'),
-              h('div', { class: 's-icons', role: 'group', 'aria-label': '목표 그림' }, iconBtns)),
+            h('div', { class: 'field' }, h('div', { class: 's-icon-label' }, h('p', { class: 'field__label' }, '그림 고르기'), iconNow),
+              h('div', { class: 's-icons' }, iconPicker)),
             h('div', { class: 'field' },
               h('label', { class: 'field__label', for: 's-goal-due' }, '언제까지 모을까? (안 정해도 돼)'),
               h('div', { class: 's-date-row' }, dateIn, clearDate)),

@@ -221,29 +221,234 @@ export function speech(characterId, text, { size = 68 } = {}) {
   return el;
 }
 
-/** Sticker picture for a StickerRef. stickerImg({type:'catalog', key:'cake'}, 56, { locked }) */
-export function stickerImg(ref, size = 56, { locked = false, alt } = {}) {
+const STICKER_PLACEHOLDER = 'assets/img/sparkles.png';
+const GLITTER_TIERS = ['gold', 'rainbow', 'silver'];
+
+/** Glitter frame tier for a glitter round: 1 → 'gold', 2 → 'rainbow', 3 → 'silver', 4 → 'gold', … ; 0/invalid → null. */
+export function glitterTier(round) {
+  const r = Math.trunc(Number(round));
+  return Number.isFinite(r) && r >= 1 ? GLITTER_TIERS[(r - 1) % GLITTER_TIERS.length] : null;
+}
+
+/**
+ * Sticker picture for a StickerRef. stickerImg({type:'catalog', key:'cake'}, 56, { locked })
+ * Glitter stickers (resolveSticker → glitterRound ≥ 1) get a CSS-only ring (gold / rainbow / silver).
+ * Always lazy + async decoded; a broken image falls back to the placeholder (never a broken icon).
+ * opts.eager: load at once (pictures that are visible right away and big, e.g. the decorate paper).
+ */
+export function stickerImg(ref, size = 56, { locked = false, alt, eager = false } = {}) {
   let info = null;
   try { info = store.resolveSticker(ref); } catch { info = null; }
-  const url = (info && info.url) || 'assets/img/sparkles.png';
-  const name = (info && info.name) || '스티커';
+  const url = (info && typeof info.url === 'string' && info.url) || STICKER_PLACEHOLDER;
+  const name = (info && typeof info.name === 'string' && info.name) || '스티커';
+  const tier = glitterTier(info && info.glitterRound);
+  // loading/decoding come before src so the browser sees "lazy" before it decides to fetch.
   const img = h('img', {
-    class: ['sticker-img', locked ? 'is-locked' : ''],
-    src: url,
-    alt: alt !== undefined ? alt : (locked ? `아직 못 모은 스티커` : name),
-    width: size, height: size, draggable: 'false', decoding: 'async', loading: 'lazy',
+    loading: eager ? 'eager' : 'lazy',
+    decoding: 'async',
+    class: ['sticker-img', locked ? 'is-locked' : '', tier ? `is-glitter glitter--${tier}` : ''],
+    alt: alt !== undefined ? alt : (locked ? '아직 못 모은 스티커' : name),
+    width: size, height: size, draggable: 'false',
     style: { '--size': `${size}px` },
+    src: url,
   });
   img.addEventListener('error', () => {
-    if (!img.src.endsWith('assets/img/sparkles.png')) img.src = 'assets/img/sparkles.png';
+    if (!img.src.endsWith(STICKER_PLACEHOLDER)) { img.src = STICKER_PLACEHOLDER; img.classList.add('is-fallback'); }
   }, { once: true });
   return img;
+}
+
+/** Twinkling CSS sparkles to lay over a glitter picture (parent must be position: relative). Decorative. */
+export function glitterSparkles(tier = 'gold') {
+  return h('span', { class: ['glitter-sparks', `glitter-sparks--${GLITTER_TIERS.includes(tier) ? tier : 'gold'}`], 'aria-hidden': 'true' },
+    h('i', null), h('i', null), h('i', null));
+}
+
+// ---------------------------------------------------------------------------------------
+// Albums (판) — display helpers shared by the sticker book, pickers and celebrate (1.1.0)
+// ---------------------------------------------------------------------------------------
+
+const SEASON_SHORT = { xmas: '크리스마스', newyear: '설날', spring: '봄꽃', summer: '여름 바다', autumn: '가을' };
+
+export function safeAlbums() {
+  try {
+    const list = typeof store.getAlbums === 'function' ? store.getAlbums() : [];
+    return Array.isArray(list) ? list : [];
+  } catch (err) {
+    console.error(err);
+    return [];
+  }
+}
+
+/** Album glitter round (0 for regular/seasonal). */
+function albumRound(a) {
+  const r = Math.trunc(Number(a && a.glitterRound));
+  return Number.isFinite(r) && r > 0 ? r : 0;
+}
+
+/** The album's own name without the "반짝 N판 · " prefix of glitter albums. */
+export function albumBaseName(a) {
+  const name = (a && typeof a.name === 'string') ? a.name : '';
+  if (a && a.kind === 'glitter') {
+    const i = name.indexOf(' · ');
+    if (i >= 0) return name.slice(i + 3);
+  }
+  return name;
+}
+
+/** Short label: '2판', '반짝 1판', '크리스마스 1판'. */
+export function albumLabel(a) {
+  if (!a) return '';
+  if (a.kind === 'regular' && Number.isSafeInteger(a.no)) return `${a.no}판`;
+  if (a.kind === 'glitter') return `반짝 ${albumRound(a) || 1}판`;
+  return typeof a.name === 'string' ? a.name : '';
+}
+
+/** Full title: '2판 · 동물 친구', '반짝 1판 · 달콤 반짝', '크리스마스 1판'. */
+export function albumTitle(a) {
+  if (!a) return '';
+  if (a.kind === 'seasonal') return typeof a.name === 'string' ? a.name : '';
+  const base = albumBaseName(a);
+  return base ? `${albumLabel(a)} · ${base}` : albumLabel(a);
+}
+
+/** Heading for the "album complete" moment: '2판 완성!', '크리스마스 판 완성!', '반짝 1판 완성!'. */
+export function albumDoneTitle(a) {
+  if (a && a.kind === 'seasonal') return `${SEASON_SHORT[a.season] || albumLabel(a)} 판 완성!`;
+  return `${albumLabel(a) || '스티커 판'} 완성!`;
+}
+
+/** Representative sticker of an album: the first rare one (else the first). → { key, name, … } | null */
+export function albumArt(a) {
+  const all = [];
+  for (const set of (a && Array.isArray(a.sets) ? a.sets : [])) for (const s of (set.stickers || [])) all.push(s);
+  return all.find((s) => s.rare) || all[0] || null;
+}
+
+/** 'MM-DD' or 'YYYY-MM-DD' → '1월 6일' ('' if malformed). */
+export function monthDayKo(key) {
+  const m = /^(?:\d{4}-)?(\d{2})-(\d{2})$/.exec(String(key || ''));
+  return m ? `${Number(m[1])}월 ${Number(m[2])}일` : '';
+}
+
+// ---------------------------------------------------------------------------------------
+// Sticker picker — every owned sticker grouped by album (record sheet, decorate tray, goal icon)
+// ---------------------------------------------------------------------------------------
+
+const refId = (ref) => (ref && ref.type ? `${ref.type}:${ref.key ?? ref.id}` : '');
+
+/**
+ * Owned stickers grouped by album, newest first: [{ id, title, items: [{ ref, name }] }].
+ * The album whose sticker came most recently is first; inside a group the album's own order.
+ * opts.custom: 'first' | 'last' | false — where the 내가 만든 group goes (default 'first').
+ */
+export function ownedStickerGroups({ custom = 'first' } = {}) {
+  let owned = [];
+  try { owned = store.getOwnedStickers(); } catch (err) { console.error(err); }
+  const albums = safeAlbums();
+  const albumIdx = new Map(albums.map((a, i) => [a.id, i]));
+  const byAlbum = new Map();
+  for (const s of owned) {
+    if (!s || typeof s.key !== 'string') continue;
+    const id = typeof s.albumId === 'string' ? s.albumId : 'a1';
+    let g = byAlbum.get(id);
+    if (!g) { g = { id, latest: '', items: [] }; byAlbum.set(id, g); }
+    const at = typeof s.firstAt === 'string' ? s.firstAt : '';
+    if (at > g.latest) g.latest = at;
+    g.items.push({ ref: { type: 'catalog', key: s.key }, name: typeof s.name === 'string' && s.name ? s.name : '스티커' });
+  }
+  const groups = [...byAlbum.values()].sort((x, y) => (x.latest === y.latest
+    ? (albumIdx.get(y.id) ?? -1) - (albumIdx.get(x.id) ?? -1)
+    : (x.latest < y.latest ? 1 : -1)));
+  const out = groups.map((g) => {
+    const a = albums[albumIdx.get(g.id)];
+    return { id: g.id, title: a ? albumTitle(a) : '모은 스티커', items: g.items };
+  });
+  if (custom) {
+    let customs = [];
+    try { customs = store.getCustomStickers(); } catch (err) { console.error(err); }
+    if (customs.length) {
+      const cg = { id: 'custom', title: '내가 만든 스티커', custom: true,
+        items: customs.map((c, i) => ({ ref: { type: 'custom', id: c.id }, name: `내가 만든 스티커 ${i + 1}`, custom: true })) };
+      if (custom === 'last') out.push(cg); else out.unshift(cg);
+    }
+  }
+  return out;
+}
+
+const PICKER_FIRST = 48;  // tiles drawn at once; the rest follow in chunks (fast sheets with 400+)
+const PICKER_CHUNK = 120;
+
+/**
+ * Scrollable, grouped sticker picker. Sticky group headers; tiles are buttons with lazy images.
+ * stickerPicker({ groups = ownedStickerGroups(), onPick(ref, item), selected = ref|null, size = 48,
+ *                 label = '스티커 고르기', className, tileClass, tileLabel(item) → aria-label })
+ * → element with .setSelected(ref), .dispose() (stop pending chunks; call it when the sheet closes),
+ *   .count (number of tiles). Only the group headers are created up front; tiles come in chunks
+ *   (first 48 synchronously, then 120 per animation frame).
+ */
+export function stickerPicker({
+  groups = null, onPick = null, selected = null, size = 48, label = '스티커 고르기', className = '', tileClass = '',
+  tileLabel = null,
+} = {}) {
+  const list = Array.isArray(groups) ? groups : ownedStickerGroups();
+  const selectable = selected !== undefined && selected !== false;
+  let sel = refId(selected);
+  const tiles = new Map();
+  const el = h('div', { class: ['spk', className], role: 'group', 'aria-label': label });
+  const queue = [];
+  for (const g of list) {
+    if (!g || !Array.isArray(g.items) || !g.items.length) continue;
+    const grid = h('div', { class: 'spk-grid', style: { '--spk-size': `${size}px` } });
+    el.append(h('section', { class: ['spk-group', g.custom ? 'is-custom' : ''], dataset: { group: g.id } },
+      h('h3', { class: 'spk-head' }, h('span', { class: 'spk-head__t ellipsis' }, g.title || '스티커'), h('span', { class: 'spk-head__n' }, `${g.items.length}개`)),
+      grid));
+    for (const it of g.items) queue.push([grid, it, g]);
+  }
+  el.count = queue.length;
+
+  function tile([grid, it, g]) {
+    const id = refId(it.ref);
+    const b = h('button', {
+      type: 'button', class: ['spk-tile', g.custom || it.custom ? 'is-custom' : '', tileClass],
+      'aria-label': typeof tileLabel === 'function' ? tileLabel(it) : (it.name || '스티커'),
+      'aria-pressed': selectable ? String(id === sel) : null,
+      dataset: { ref: id },
+    }, stickerImg(it.ref, size, { alt: '' }));
+    if (typeof onPick === 'function') b.addEventListener('click', () => onPick(it.ref, it));
+    if (!tiles.has(id)) tiles.set(id, b);
+    grid.append(b);
+  }
+
+  let pos = 0;
+  let raf = 0;
+  let disposed = false;
+  const drawUntil = (n) => { const end = Math.min(queue.length, n); while (pos < end) tile(queue[pos++]); };
+  const step = () => {
+    raf = 0;
+    if (disposed) return;
+    drawUntil(pos + PICKER_CHUNK);
+    if (pos < queue.length) raf = requestAnimationFrame(step);
+  };
+  drawUntil(PICKER_FIRST);
+  if (pos < queue.length) raf = requestAnimationFrame(step);
+
+  el.setSelected = (ref) => {
+    sel = refId(ref);
+    if (!selectable) return;
+    for (const [id, b] of tiles) b.setAttribute('aria-pressed', String(id === sel));
+  };
+  el.dispose = () => { disposed = true; if (raf) cancelAnimationFrame(raf); raf = 0; };
+  /** Draw everything now (tests, or before scrolling to a tile). */
+  el.flush = () => { if (!disposed) drawUntil(queue.length); };
+  return el;
 }
 
 const BADGE_ART = {
   first_record: 'star', streak_3: 'sun', streak_7: 'glowstar', streak_14: 'rainbow', streak_30: 'crown',
   first_exchange: 'coin', first_goal: 'moneybag', goal_done: 'gift', mission_10: 'sparkheart',
   mission_50: 'heartribbon', mission_100: 'gem', bath_5: 'cloud', review_done: 'moonface',
+  album_1: 'ribbon', album_5: 'ring', season_1: 'dizzy',
 };
 
 /** Round medal for a badge. badgeMedal({ key, name }, { size, locked }) — name is used as alt text. */
@@ -904,17 +1109,41 @@ const CHEERS = ['정말 잘했어!', '최고야!', '멋지다!', '대단해!', '
  * rewards = { stickers: [{ key, name, rare }], badges: [{ key, name }], points?: number }.
  * Nothing to show → resolves immediately without opening anything.
  */
+/** The album-complete card inside celebrate: ribbon, cover picture, label, name, full bar. */
+function albumDoneItem(info, a, i) {
+  const art = a ? albumArt(a) : null;
+  const tier = a && a.kind === 'glitter' ? glitterTier(albumRound(a)) : null;
+  const total = a && Number.isSafeInteger(a.total) && a.total > 0 ? a.total : 24;
+  return h('li', { class: ['reward', 'reward--album', a ? `is-${a.kind}` : ''], style: { '--i': i } },
+    h('span', { class: 'reward-album__ribbon' }, '완성!'),
+    h('span', { class: 'reward-album__art glitter-shine' },
+      art ? stickerImg({ type: 'catalog', key: art.key }, 66, { alt: '', eager: true }) : h('img', { src: 'assets/img/heartribbon.png', alt: '', width: 66, height: 66 }),
+      glitterSparkles(tier || 'gold')),
+    h('span', { class: 'reward-album__text' },
+      h('span', { class: 'reward-album__label' }, a ? albumLabel(a) : '스티커 판'),
+      h('span', { class: 'reward-album__name' }, a ? (a.kind === 'seasonal' ? '계절 스티커 판' : albumBaseName(a)) : (info.name || '')),
+      h('span', { class: 'reward-album__count' }, `스티커 ${total}개를 다 모았어!`)));
+}
+
 export function celebrate(rewards, { characterId = 'mini', title = null } = {}) {
-  const stickers = (rewards && Array.isArray(rewards.stickers)) ? rewards.stickers : [];
-  const badges = (rewards && Array.isArray(rewards.badges)) ? rewards.badges : [];
+  const stickers = (rewards && Array.isArray(rewards.stickers)) ? rewards.stickers.filter((s) => s && typeof s.key === 'string') : [];
+  const badges = (rewards && Array.isArray(rewards.badges)) ? rewards.badges.filter((b) => b && typeof b.key === 'string') : [];
+  const doneAlbums = (rewards && Array.isArray(rewards.albums)) ? rewards.albums.filter((a) => a && typeof a.id === 'string') : [];
   const points = rewards && Number.isSafeInteger(rewards.points) && rewards.points > 0 ? rewards.points : 0;
-  if (!stickers.length && !badges.length && !points) return Promise.resolve();
+  if (!stickers.length && !badges.length && !points && !doneAlbums.length) return Promise.resolve();
+
+  // Album completion is 몰랑's moment (the sticker book friend), whoever handed out the sticker.
+  const albumMap = doneAlbums.length ? new Map(safeAlbums().map((a) => [a.id, a])) : null;
+  const firstAlbum = doneAlbums.length ? (albumMap.get(doneAlbums[0].id) || { ...doneAlbums[0], sets: [] }) : null;
+  if (firstAlbum) characterId = 'mollang';
 
   return new Promise((resolve) => {
     const c = charInfo(characterId);
     const tId = nextId('cel-t');
     const anyRare = stickers.some((s) => s.rare);
-    const heading = title || (stickers.length ? (anyRare ? '반짝! 희귀 스티커!' : '새 스티커!') : badges.length ? '새 배지를 받았어!' : '포인트를 받았어!');
+    const heading = firstAlbum
+      ? albumDoneTitle(firstAlbum)
+      : title || (stickers.length ? (anyRare ? '반짝! 희귀 스티커!' : '새 스티커!') : badges.length ? '새 배지를 받았어!' : '포인트를 받았어!');
     let i = 0;
     const items = [];
     if (points) {
@@ -922,10 +1151,15 @@ export function celebrate(rewards, { characterId = 'mini', title = null } = {}) 
         h('span', { class: 'reward__points' }, `+${formatNumber(points)}점`)));
     }
     for (const s of stickers) {
-      items.push(h('li', { class: ['reward', s.rare ? 'is-rare' : ''], style: { '--i': i++ } },
-        stickerImg({ type: 'catalog', key: s.key }, 84, { alt: s.name }),
-        h('span', { class: 'reward__name' }, s.name),
+      const img = stickerImg({ type: 'catalog', key: s.key }, 84, { alt: s.name || '스티커', eager: true });
+      const tier = [...img.classList].find((k) => k.startsWith('glitter--'));
+      items.push(h('li', { class: ['reward', s.rare ? 'is-rare' : '', tier ? 'is-glitter' : ''], style: { '--i': i++ } },
+        h('span', { class: 'reward__art glitter-shine' }, img, tier ? glitterSparkles(tier.slice(9)) : null),
+        h('span', { class: 'reward__name' }, s.name || '스티커'),
         s.rare ? h('span', { class: 'pill pill--rare' }, '희귀') : null));
+    }
+    for (const info of doneAlbums) {
+      items.push(albumDoneItem(info, albumMap.get(info.id) || null, i++));
     }
     for (const b of badges) {
       items.push(h('li', { class: 'reward reward--badge', style: { '--i': i++ } },
@@ -935,10 +1169,10 @@ export function celebrate(rewards, { characterId = 'mini', title = null } = {}) 
     const okBtn = h('button', { type: 'button', class: 'btn btn--primary btn--lg btn--block' }, h('span', { class: 'btn__label' }, '좋아!'));
     const confetti = h('div', { class: 'confetti', 'aria-hidden': 'true' },
       Array.from({ length: 16 }, (_, n) => h('span', { style: { '--n': n } })));
-    const panel = h('div', { class: 'celebrate', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': tId, tabindex: '-1', style: tintStyle(characterId) },
+    const panel = h('div', { class: ['celebrate', firstAlbum ? 'celebrate--album' : ''], role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': tId, tabindex: '-1', style: tintStyle(characterId) },
       h('div', { class: 'celebrate__char' }, characterImg(characterId, 96, { bg: true, alt: '' })),
       h('h2', { class: 'celebrate__title', id: tId }, heading),
-      h('p', { class: 'celebrate__cheer' }, h('b', null, c.name), ` : ${CHEERS[Math.floor(Math.random() * CHEERS.length)]}`),
+      h('p', { class: 'celebrate__cheer' }, h('b', null, c.name), ` : ${firstAlbum ? '스티커 판 하나를 꽉 채웠어! 정말 대단해!' : CHEERS[Math.floor(Math.random() * CHEERS.length)]}`),
       h('ul', { class: 'celebrate__items', role: 'list' }, items),
       okBtn,
       h('p', { class: 'celebrate__hint' }, '아무 곳이나 눌러도 닫혀'),
@@ -947,7 +1181,9 @@ export function celebrate(rewards, { characterId = 'mini', title = null } = {}) 
     const openedAt = Date.now();
     const close = openLayer(layer, { onClose: () => resolve(), initialFocus: () => okBtn });
     okBtn.addEventListener('click', (e) => { e.stopPropagation(); close('ok'); });
-    layer.addEventListener('click', () => { if (Date.now() - openedAt > 450) close('ok'); });
+    // An album moment gets a little longer before "tap anywhere" closes it (the card pops in last).
+    const grace = firstAlbum ? 450 + i * 350 : 450;
+    layer.addEventListener('click', () => { if (Date.now() - openedAt > grace) close('ok'); });
     try { play('tada'); } catch {}
   });
 }

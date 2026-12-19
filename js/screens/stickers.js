@@ -1,32 +1,128 @@
-// stickers.js — 몰랑의 스티커북: collected stickers by set, 내가 만든 스티커 (make / delete),
-// 배지 진열장, and a link to this month's decorate page.  Owner: screens-D.
+// stickers.js — 몰랑의 스티커북: sticker albums (판) with a cover carousel, the selected album's
+// 3 sets, 내가 만든 스티커 (make / delete), 배지 진열장, and a link to this month's decorate page.
+// Owner: screens-D (1.0), albums-ui (1.1.0 albums).
 
 import { h, clear, append, formatDateKo } from '../ui/dom.js';
 import {
   speech, card, button, pill, icon, stickerImg, badgeMedal, progressBar, guard, showError, isStoreError,
+  glitterSparkles, glitterTier, albumLabel, albumTitle, albumBaseName, albumArt, monthDayKo, safeAlbums,
 } from '../ui/components.js';
 import { play } from '../ui/sound.js';
 import { store } from '../core/store.js';
-import { STICKER_SETS } from '../core/catalog.js';
 import { dateKeyOfISO, monthKey } from '../core/dates.js';
 import { loadImageFile, processImage, releaseImage } from '../core/images.js';
 
+const ALBUM_KEY = 'minitong:stickers-album';
 const TAB_KEY = 'minitong:stickers-tab';
-const CUSTOM_TAB = 'custom';
-const TABS = [...STICKER_SETS.map((s) => ({ key: s.key, name: s.name })), { key: CUSTOM_TAB, name: '내가 만든' }];
-const SET_ART = { dessert: 'cupcake', gem: 'gem', sky: 'star', custom: 'sparkheart' };
 
-// Screen-local styles (static text only). Shared CSS belongs to the shell; see docs/REQUESTS.md.
+// Screen-local styles (static text only). Shared CSS (glitter frame, picker) lives in app.css.
 const STYLE_ID = 'screen-style-stickers';
 const CSS = `
 .stk-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.stk-count { display: flex; align-items: center; gap: 14px; }
-.stk-count__img { width: 58px; height: 58px; flex: none; filter: drop-shadow(0 4px 6px rgba(91,63,160,.18)); }
-.stk-count__num { font-family: var(--font-title); font-size: 30px; line-height: 1.1; }
-.stk-count__num small { font-size: 20px; color: var(--text-soft); }
-.stk-tabs { padding-top: 4px; }
-.stk-tab { gap: 4px; padding: 8px 14px 8px 8px; }
-.stk-tab img { width: 26px; height: 26px; }
+.stk-sec { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.stk-sec__sub { font-size: 15px; color: var(--text-soft); white-space: nowrap; }
+.alb-strip {
+  position: relative; display: flex; gap: 10px; overflow-x: auto; overflow-y: hidden;
+  margin: -8px calc(-1 * var(--pad)) -4px; padding: 16px var(--pad) 10px;
+  scroll-snap-type: x proximity; scroll-padding-inline: var(--pad);
+  scrollbar-width: none; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch;
+}
+.alb-strip::-webkit-scrollbar { display: none; }
+.alb-cover {
+  position: relative; flex: none; width: 116px; min-height: 178px; margin: 0; scroll-snap-align: start;
+  display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 16px 8px 10px;
+  border: 0; border-radius: 22px; background: #fff; box-shadow: var(--shadow-sm); color: var(--text);
+  text-align: center; touch-action: manipulation; transition: transform .12s ease, box-shadow .15s ease;
+}
+.alb-cover:active { transform: scale(.95); }
+.alb-cover[aria-pressed="true"] { box-shadow: 0 0 0 3px #7C5CC4, 0 10px 20px -12px rgba(91, 63, 160, .6); }
+.alb-cover.is-current { background: linear-gradient(180deg, #fff 30%, #F1E9FF); }
+.alb-cover.is-seasonal { background: linear-gradient(180deg, #fff 30%, #E6F4FD); }
+.alb-cover.is-seasonal.is-current { background: linear-gradient(180deg, #fff 20%, #DDF0FC); }
+.alb-cover.is-done { background: linear-gradient(180deg, #fff 30%, #FFF6D6); }
+.alb-cover.is-locked { background: rgba(255, 255, 255, .55); box-shadow: inset 0 0 0 2px var(--line-strong); }
+.alb-cover.is-locked[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--line-strong), 0 0 0 3px #7C5CC4; }
+.alb-cover.is-glitter { border: 3px solid transparent; padding: 13px 5px 7px; background: linear-gradient(#FFFDF6, #FFF8E4) padding-box, var(--cover-ring) border-box; }
+.alb-cover.is-glitter.is-locked { box-shadow: none; }
+.alb-cover.is-glitter[aria-pressed="true"] { box-shadow: 0 0 0 3px #7C5CC4; }
+.alb-tier--gold { --cover-ring: linear-gradient(135deg, #FFE58A, #F2B43C, #FFF6C2, #E39A2D); }
+.alb-tier--rainbow { --cover-ring: linear-gradient(135deg, #FF9AB5, #FFC48A, #FFE77A, #9EE6B8, #8FCBF5, #BBA2F2); }
+.alb-tier--silver { --cover-ring: linear-gradient(135deg, #EEF1F7, #A9B2C3, #FFFFFF, #95A0B4); }
+.alb-cover__flag {
+  position: absolute; top: -11px; left: 50%; transform: translateX(-50%); z-index: 1;
+  display: inline-flex; align-items: center; gap: 3px; padding: 2px 10px 2px 8px; border-radius: 999px; white-space: nowrap;
+  background: #FF8FAB; color: #3E2236; font-family: var(--font-title); font-size: 14px; line-height: 20px;
+  box-shadow: 0 3px 8px -3px rgba(247, 122, 154, .9);
+}
+.alb-cover.is-current .alb-cover__flag { animation: alb-bob 2.2s ease-in-out infinite; }
+@keyframes alb-bob { 0%, 100% { transform: translateX(-50%); } 50% { transform: translateX(-50%) translateY(-2px); } }
+.alb-cover__ribbon {
+  position: absolute; top: 8px; right: -6px; z-index: 1; padding: 1px 9px; border-radius: 7px;
+  background: linear-gradient(90deg, #FFE58A, #FFC94D); color: #6B3A00; box-shadow: 0 3px 6px -3px rgba(214, 150, 40, .9);
+  font-family: var(--font-title); font-size: 14px; line-height: 20px; transform: rotate(10deg);
+}
+.alb-cover__art {
+  position: relative; width: 66px; height: 66px; flex: none; margin-bottom: 4px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; background: var(--c-mollang-bg);
+}
+.alb-cover.is-seasonal .alb-cover__art { background: #DCEEFB; }
+.alb-cover.is-done .alb-cover__art { background: #FFEFB8; }
+.alb-cover.is-locked .alb-cover__art { background: #F1ECF6; }
+.alb-cover.is-glitter .alb-cover__art { background: #FFF3C9; }
+.alb-cover__art .sticker-img { width: 54px; height: 54px; }
+.alb-cover__lock {
+  position: absolute; right: -6px; bottom: -4px; width: 28px; height: 28px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; background: #fff; color: #76668A; box-shadow: var(--shadow-sm);
+}
+.alb-cover__label { font-family: var(--font-title); font-size: 18px; line-height: 1.2; max-width: 100%; }
+.alb-cover__name { font-size: 14px; line-height: 1.3; color: var(--text-soft); max-width: 100%; }
+.alb-cover__date {
+  max-width: 100%; padding: 0 8px; border-radius: 999px; background: #DCEEFB; color: #245E8C;
+  font-family: var(--font-title); font-size: 14px; line-height: 21px; white-space: nowrap;
+}
+.alb-cover__date.is-off { background: #EFEAF4; color: var(--text-soft); }
+.alb-cover__foot { width: 100%; margin-top: auto; padding-top: 4px; display: flex; flex-direction: column; gap: 3px; }
+.alb-cover__foot .progress { height: 8px; }
+.alb-cover__num { font-family: var(--font-title); font-size: 14px; line-height: 1.2; color: var(--text-soft); }
+.alb-cover.is-done .progress__fill { background: #FFC94D; }
+.alb-cover.is-seasonal .progress__fill { background: #8FCBF5; }
+.alb-cover__hint {
+  margin-top: auto; font-size: 14px; line-height: 1.3; color: var(--text-soft);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.alb-panel { display: flex; flex-direction: column; gap: 12px; }
+.alb-top { display: flex; align-items: center; gap: 12px; }
+.alb-top__art {
+  position: relative; width: 70px; height: 70px; flex: none; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; background: var(--c-mollang-bg);
+}
+.alb-top__art .sticker-img { width: 56px; height: 56px; }
+.alb-top__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.alb-top__kind { align-self: flex-start; padding: 0 10px; border-radius: 999px; font-family: var(--font-title); font-size: 14px; line-height: 22px; background: var(--c-mollang-bg); color: var(--c-mollang-text); }
+.alb-top__kind.is-current { background: #FFD3DE; color: #9E2F52; }
+.alb-top__kind.is-done { background: #FFEFB8; color: #6B3A00; }
+.alb-top__kind.is-season { background: #DCEEFB; color: #245E8C; }
+.alb-top__kind.is-locked { background: #EFEAF4; color: var(--text-soft); }
+.alb-top__title { font-family: var(--font-title); font-size: 21px; line-height: 1.25; overflow-wrap: anywhere; }
+.alb-top__count { font-size: 15px; color: var(--text-soft); }
+.alb-top__count b { font-family: var(--font-title); font-weight: 400; font-size: 19px; color: var(--text); }
+.alb-note {
+  display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: 16px;
+  background: #F6F1FE; color: var(--text); font-size: 15px; line-height: 1.45;
+}
+.alb-note .icon, .alb-note img { flex: none; margin-top: 1px; }
+.alb-note img { width: 22px; height: 22px; }
+.alb-note.is-season { background: #EAF5FD; }
+.alb-note.is-locked { background: #F3F0F6; }
+.alb-note.is-glitter { background: #FFF6D6; }
+.stk-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; overflow: visible; margin: 0; padding: 2px 0 0; }
+.stk-tab {
+  flex-direction: column; justify-content: center; gap: 2px; min-width: 0; min-height: 66px; padding: 6px 4px;
+  border-radius: 18px; font-size: 15px; line-height: 1.2; text-align: center;
+}
+.stk-tab__t { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stk-tab img { width: 28px; height: 28px; object-fit: contain; }
+.stk-tab img.is-glitter { padding: 3px; }
 .stk-panel { display: flex; flex-direction: column; gap: 12px; }
 .stk-panel:focus-visible { outline-offset: 4px; }
 .stk-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
@@ -38,13 +134,15 @@ const CSS = `
 }
 button.stk-tile:active { transform: scale(.94); }
 .stk-tile .sticker-img { width: 74%; height: 74%; }
-.stk-tile.is-locked { background: rgba(255,255,255,.5); box-shadow: none; border: 2px dashed var(--line-strong); }
-.stk-tile.is-rare {
+.stk-tile .sticker-img.is-glitter { padding: 8%; }
+.alb-panel .stk-tile { background: #FBF8FF; box-shadow: 0 0 0 1px #EFE7FB; }
+.alb-panel .stk-tile.is-locked, .stk-tile.is-locked { background: rgba(255,255,255,.5); box-shadow: none; border: 2px dashed var(--line-strong); }
+.stk-tile.is-rare, .alb-panel .stk-tile.is-rare {
   border: 3px solid transparent;
   background: linear-gradient(#fff, #fff) padding-box, linear-gradient(135deg, #FFE58A, #FFC6D9 45%, #CDB8F5) border-box;
   box-shadow: 0 0 0 1px rgba(255, 217, 120, .25), var(--shadow-sm);
 }
-.stk-tile.is-rare.is-locked {
+.stk-tile.is-rare.is-locked, .alb-panel .stk-tile.is-rare.is-locked {
   background: linear-gradient(rgba(255,255,255,.75), rgba(255,255,255,.75)) padding-box, linear-gradient(135deg, #FFE9A8, #FFD6E4 45%, #E1D3FA) border-box;
   box-shadow: none;
 }
@@ -83,12 +181,13 @@ button.stk-tile:active { transform: scale(.94); }
 .stk-badge__sub.is-earned { color: #8A5A00; }
 .stk-detail { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; padding-bottom: 4px; }
 .stk-detail__art {
-  width: 168px; height: 168px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  position: relative; width: 168px; height: 168px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
   background: radial-gradient(circle at 50% 40%, #FBF8FF 0, var(--c-mollang-bg) 75%);
   box-shadow: inset 0 0 0 6px #fff, var(--shadow-sm);
 }
 .stk-detail__art.is-rare { background: radial-gradient(circle at 50% 40%, #FFFBEA 0, #FFE6A8 60%, #FFD3E2 100%); }
 .stk-detail__art .sticker-img { width: 128px; height: 128px; animation: stk-pop .5s var(--ease-bounce) both; }
+.stk-detail__art .sticker-img.is-glitter { width: 136px; height: 136px; animation: stk-pop .5s var(--ease-bounce) both, glitter-turn 5s linear infinite; }
 @keyframes stk-pop { from { transform: scale(.4) rotate(-10deg); opacity: 0; } to { transform: none; opacity: 1; } }
 .stk-detail__name { font-size: 24px; }
 .stk-detail .row { justify-content: center; }
@@ -101,9 +200,7 @@ button.stk-tile:active { transform: scale(.94); }
 .stk-preview img { max-width: 172px; max-height: 172px; object-fit: contain; display: block; }
 .stk-preview.is-busy img { opacity: .4; }
 .stk-preview__wait { font-family: var(--font-title); color: var(--text-soft); text-align: center; padding: 0 16px; }
-.stk-deco { display: flex; align-items: center; gap: 12px; }
-.stk-deco img { width: 54px; height: 54px; flex: none; }
-@media (prefers-reduced-motion: reduce) { .stk-spark, .stk-tile.is-editing { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .stk-spark, .stk-tile.is-editing, .alb-cover__flag { animation: none; } }
 `;
 
 function ensureStyle() {
@@ -111,20 +208,32 @@ function ensureStyle() {
   document.head.append(h('style', { id: STYLE_ID }, CSS));
 }
 
-function readTab() {
-  try {
-    const v = sessionStorage.getItem(TAB_KEY);
-    if (TABS.some((t) => t.key === v)) return v;
-  } catch { /* storage blocked */ }
-  return TABS[0].key;
+function readSession(key) {
+  try { return sessionStorage.getItem(key); } catch { return null; } // storage blocked
 }
-
-function writeTab(key) {
-  try { sessionStorage.setItem(TAB_KEY, key); } catch { /* storage blocked */ }
+function writeSession(key, value) {
+  try { sessionStorage.setItem(key, value); } catch { /* storage blocked */ }
 }
 
 function monthNum(m) {
   return Number(m.slice(5, 7));
+}
+
+const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d);
+const albumTotal = (a) => (Number.isSafeInteger(a && a.total) && a.total > 0 ? a.total : 24);
+const albumOwned = (a) => Math.max(0, Math.min(albumTotal(a), Math.trunc(num(a && a.ownedCount))));
+const isInSeason = (a) => !!(a && a.kind === 'seasonal' && a.status !== 'offseason' && a.window && a.window.endsOn);
+const tierOf = (a) => (a && a.kind === 'glitter' ? glitterTier(a.glitterRound) : null);
+
+/** Text for the small status chip / screen-reader label. */
+function statusText(a) {
+  switch (a.status) {
+    case 'current': return '지금 모으는 판';
+    case 'done': return '다 모은 판';
+    case 'locked': return '아직 잠긴 판';
+    case 'offseason': return '시즌이 끝난 판';
+    default: return '모으는 중인 판';
+  }
 }
 
 export default {
@@ -133,60 +242,38 @@ export default {
   render(root, ctx) {
     ensureStyle();
 
-    let activeTab = readTab();
+    let albums = [];
+    let selectedId = readSession(ALBUM_KEY);
+    let setIdx = Math.max(0, Math.min(2, Math.trunc(num(readSession(TAB_KEY)))));
     let editMode = false;
     let disposed = false;
+    let firstDraw = true;
     const cleanups = new Set(); // functions to run on leave (open maker sheet etc.)
 
     const thisMonth = monthKey(store.todayKey());
 
     // ---------- static frame ----------
     const sp = speech('mollang', '');
-    const countNum = h('p', { class: 'stk-count__num' });
-    const countBar = progressBar(0, { label: '모은 스티커' });
-    const countCard = card({ class: 'stack' },
-      h('div', { class: 'stk-count' },
-        h('img', { class: 'stk-count__img', src: 'assets/img/heartribbon.png', alt: '', width: 58, height: 58 }),
-        h('div', { class: 'grow' }, h('p', { class: 'muted small' }, '모은 스티커'), countNum),
-      ),
-      countBar,
-      button(`${monthNum(thisMonth)}월 꾸미기 페이지`, {
-        variant: 'soft', block: true, icon: 'palette', iconRight: 'chevron-right',
-        href: `#/decorate?m=${thisMonth}`,
-      }),
-    );
-
-    const tabButtons = TABS.map((t) => h('button', {
-      type: 'button', role: 'tab', class: 'chip stk-tab', id: `stk-tab-${t.key}`,
-      'aria-controls': 'stk-panel', dataset: { tab: t.key },
-    }, h('img', { src: `assets/img/${SET_ART[t.key]}.png`, alt: '', width: 26, height: 26 }), t.name));
-    const tablist = h('div', { class: 'chips stk-tabs', role: 'tablist', 'aria-label': '스티커 묶음' }, tabButtons);
+    const doneCount = h('span', { class: 'stk-sec__sub' });
+    const strip = h('div', { class: 'alb-strip', role: 'group', 'aria-label': '스티커 판 고르기' });
+    const albumCard = card({ class: 'alb-panel' });
+    const tablist = h('div', { class: 'chips stk-tabs', role: 'tablist', 'aria-label': '스티커 묶음' });
     const panel = h('div', { class: 'stk-panel', role: 'tabpanel', id: 'stk-panel', tabindex: '0' });
-
-    tabButtons.forEach((b, i) => {
-      b.addEventListener('click', () => selectTab(TABS[i].key));
-      b.addEventListener('keydown', (e) => {
-        let j = null;
-        if (e.key === 'ArrowRight') j = (i + 1) % TABS.length;
-        else if (e.key === 'ArrowLeft') j = (i - 1 + TABS.length) % TABS.length;
-        else if (e.key === 'Home') j = 0;
-        else if (e.key === 'End') j = TABS.length - 1;
-        if (j === null) return;
-        e.preventDefault();
-        selectTab(TABS[j].key);
-        tabButtons[j].focus();
-      });
-    });
-
+    const customCard = card({ class: 'stk-panel' });
     const badgeGrid = h('div', { class: 'stk-badges' });
 
     root.append(
       h('div', { class: 'stk-head' }, h('h1', { class: 'title' }, '스티커북')),
       sp,
-      countCard,
-      h('h2', { class: 'section-title' }, '스티커 모음'),
-      tablist,
-      panel,
+      h('div', { class: 'stk-sec' }, h('h2', { class: 'section-title' }, '스티커 판'), doneCount),
+      strip,
+      albumCard,
+      button(`${monthNum(thisMonth)}월 꾸미기 페이지`, {
+        variant: 'soft', block: true, icon: 'palette', iconRight: 'chevron-right',
+        href: `#/decorate?m=${thisMonth}`,
+      }),
+      h('h2', { class: 'section-title mt-8' }, '내가 만든 스티커'),
+      customCard,
       h('h2', { class: 'section-title mt-8' }, '배지 진열장'),
       card(badgeGrid),
     );
@@ -200,76 +287,250 @@ export default {
     });
     root.append(fileInput);
 
+    // ---------- data ----------
+    function loadAlbums() {
+      albums = safeAlbums().filter((a) => a && typeof a.id === 'string' && Array.isArray(a.sets));
+      let cur = null;
+      try { cur = store.getCurrentAlbums(); } catch { cur = null; }
+      const curRegular = cur && cur.regular ? albums.find((a) => a.id === cur.regular.id) : null;
+      if (!albums.some((a) => a.id === selectedId)) {
+        selectedId = (curRegular || albums.find((a) => a.status === 'current') || albums[0] || {}).id || null;
+      }
+      return { curRegular, curSeason: cur && cur.seasonal ? albums.find((a) => a.id === cur.seasonal.id) || null : null };
+    }
+    const selectedAlbum = () => albums.find((a) => a.id === selectedId) || null;
+
     // ---------- drawing ----------
-    function drawHeader() {
-      const catalog = store.getStickerCatalog();
-      const owned = catalog.filter((s) => s.owned).length;
-      const total = catalog.length;
-      clear(countNum).append(`${owned} `, h('small', null, `/ ${total}`));
-      countBar.setValue(total ? owned / total : 0);
-      countBar.setAttribute('aria-label', `모은 스티커 ${owned}개 / ${total}개`);
+    function drawSpeech({ curRegular, curSeason }) {
+      const totalOwned = (() => { try { return store.getOwnedStickers().length; } catch { return 0; } })();
       let text;
-      if (owned === 0) text = '미션을 하면 스티커를 받을 수 있어! 같이 모아볼까?';
-      else if (owned >= total) text = `우와, ${total}개 다 모았어! 진짜 대단하다!`;
-      else text = `벌써 ${owned}개나 모았네! 반짝반짝 예쁘다~`;
+      if (!totalOwned) text = '미션을 하면 스티커를 받을 수 있어! 같이 1판부터 모아볼까?';
+      else if (curRegular) {
+        const left = albumTotal(curRegular) - albumOwned(curRegular);
+        text = `지금은 ${albumLabel(curRegular)} ‘${albumBaseName(curRegular)}’ 모으는 중! ${left}개만 더 모으면 완성이야.`;
+      } else text = '우와, 스티커 판을 정말 많이 모았네! 반짝반짝 예쁘다~';
+      if (curSeason && curSeason.window && curSeason.window.endsOn) {
+        text += ` ${curSeason.name}은 ${monthDayKo(curSeason.window.endsOn)}까지만 모을 수 있어!`;
+      }
       sp.setText(text);
     }
 
-    function selectTab(key) {
-      if (key === activeTab) return;
-      activeTab = key;
+    function coverArt(a, size, { cls }) {
+      const art = albumArt(a);
+      const tier = tierOf(a);
+      const locked = a.status === 'locked';
+      const wrap = h('span', { class: cls });
+      if (art) {
+        // A locked glitter album shows its shine as a teaser; other locked albums show a grey silhouette.
+        append(wrap, stickerImg({ type: 'catalog', key: art.key }, size, { alt: '', locked: locked && !tier, eager: true }));
+      } else {
+        append(wrap, h('img', { class: 'sticker-img', src: 'assets/img/heartribbon.png', alt: '', width: size, height: size }));
+      }
+      if (tier) wrap.append(glitterSparkles(tier));
+      if (locked) wrap.append(h('span', { class: 'alb-cover__lock' }, icon('lock', 16)));
+      return wrap;
+    }
+
+    function cover(a) {
+      const owned = albumOwned(a);
+      const total = albumTotal(a);
+      const tier = tierOf(a);
+      const locked = a.status === 'locked';
+      const on = a.id === selectedId;
+      let second = null;
+      if (a.kind === 'seasonal') {
+        if (isInSeason(a)) second = h('span', { class: 'alb-cover__date' }, `${monthDayKo(a.window.endsOn)}까지`);
+        else if (a.window && a.window.from) second = h('span', { class: 'alb-cover__date is-off' }, `${monthDayKo(a.window.from)}부터`);
+      } else {
+        second = h('span', { class: 'alb-cover__name ellipsis' }, albumBaseName(a));
+      }
+      const bar = progressBar(owned / total, { label: `${albumTitle(a)} ${owned}/${total}` });
+      bar.setAttribute('aria-hidden', 'true');
+      const label = [albumTitle(a), statusText(a), locked ? (a.lockHint || '') : `${owned}/${total}`,
+        isInSeason(a) ? `${monthDayKo(a.window.endsOn)}까지` : ''].filter(Boolean).join(', ');
+      const b = h('button', {
+        type: 'button',
+        class: ['alb-cover', `is-${a.status}`, `is-${a.kind}`, tier && `alb-tier--${tier}`],
+        'aria-pressed': String(on), 'aria-label': label, dataset: { album: a.id },
+      },
+      a.status === 'current' ? h('span', { class: 'alb-cover__flag', 'aria-hidden': 'true' }, icon('star', 14, { strokeWidth: 2.6 }), '모으는 중') : null,
+      a.status === 'done' ? h('span', { class: 'alb-cover__ribbon', 'aria-hidden': 'true' }, '완성!') : null,
+      coverArt(a, 54, { cls: 'alb-cover__art' }),
+      h('span', { class: 'alb-cover__label ellipsis' }, albumLabel(a)),
+      second,
+      locked
+        ? h('span', { class: 'alb-cover__hint' }, a.lockHint || '앞의 판을 다 모으면 열려')
+        : h('span', { class: 'alb-cover__foot' }, bar, h('span', { class: 'alb-cover__num' }, `${owned} / ${total}`)));
+      b.addEventListener('click', () => selectAlbum(a.id));
+      return b;
+    }
+
+    function drawStrip() {
+      const keep = strip.scrollLeft;
+      clear(strip);
+      for (const a of albums) strip.append(cover(a));
+      const done = albums.filter((a) => a.status === 'done').length;
+      doneCount.textContent = done ? `${done}판 완성!` : '';
+      if (firstDraw) {
+        // Bring the selected (normally the current) album into view without moving the page.
+        requestAnimationFrame(() => {
+          if (disposed) return;
+          const el = strip.querySelector('.alb-cover[aria-pressed="true"]');
+          if (el) strip.scrollLeft = Math.max(0, el.offsetLeft - (strip.clientWidth - el.offsetWidth) / 2);
+        });
+      } else {
+        strip.scrollLeft = keep;
+      }
+    }
+
+    function selectAlbum(id) {
+      if (id === selectedId) return;
+      selectedId = id;
+      writeSession(ALBUM_KEY, id);
       editMode = false;
-      writeTab(key);
-      drawPanel();
+      for (const b of strip.children) b.setAttribute('aria-pressed', String(b.dataset.album === id));
+      drawAlbum();
     }
 
-    function drawPanel() {
-      tabButtons.forEach((b, i) => {
-        const on = TABS[i].key === activeTab;
-        b.setAttribute('aria-selected', String(on));
-        b.tabIndex = on ? 0 : -1;
+    function drawAlbum() {
+      clear(albumCard);
+      const a = selectedAlbum();
+      if (!a) {
+        albumCard.append(h('p', { class: 'muted' }, '스티커 판을 불러오지 못했어. 잠시 뒤에 다시 열어줘.'));
+        return;
+      }
+      const owned = albumOwned(a);
+      const total = albumTotal(a);
+      const locked = a.status === 'locked';
+      const tier = tierOf(a);
+      const kindCls = a.status === 'current' ? 'is-current' : a.status === 'done' ? 'is-done' : locked ? 'is-locked' : isInSeason(a) ? 'is-season' : '';
+      let kindText = statusText(a);
+      if (a.status === 'current' && isInSeason(a)) kindText = `지금 모으는 계절 판 · ${monthDayKo(a.window.endsOn)}까지`;
+      const bar = progressBar(owned / total, { label: `${albumTitle(a)} 모은 스티커 ${owned}개 / ${total}개` });
+      append(albumCard,
+        h('div', { class: 'alb-top' },
+          coverArt(a, 56, { cls: 'alb-top__art' }),
+          h('div', { class: 'alb-top__main' },
+            h('span', { class: ['alb-top__kind', kindCls] }, kindText),
+            h('h3', { class: 'alb-top__title', id: 'alb-title' }, albumTitle(a)),
+            h('p', { class: 'alb-top__count' }, '모은 스티커 ', h('b', null, String(owned)), ` / ${total}`))),
+        bar,
+        albumNote(a, tier),
+      );
+
+      // set tabs (3 per album)
+      const sets = a.sets.slice(0, 3);
+      if (setIdx >= sets.length) setIdx = 0;
+      clear(tablist);
+      const tabButtons = sets.map((set, i) => {
+        const art = (set.stickers || []).find((s) => !s.rare) || (set.stickers || [])[0];
+        const t = h('button', {
+          type: 'button', role: 'tab', class: 'chip stk-tab', id: `stk-tab-${i}`,
+          'aria-controls': 'stk-panel', 'aria-selected': String(i === setIdx), tabindex: i === setIdx ? '0' : '-1',
+        },
+        art ? stickerImg({ type: 'catalog', key: art.key }, 26, { alt: '', locked: !art.owned && !tier, eager: true }) : null,
+        h('span', { class: 'stk-tab__t' }, set.name || `${i + 1}번 묶음`));
+        t.addEventListener('click', () => selectSet(i));
+        t.addEventListener('keydown', (e) => {
+          let j = null;
+          if (e.key === 'ArrowRight') j = (i + 1) % sets.length;
+          else if (e.key === 'ArrowLeft') j = (i - 1 + sets.length) % sets.length;
+          else if (e.key === 'Home') j = 0;
+          else if (e.key === 'End') j = sets.length - 1;
+          if (j === null) return;
+          e.preventDefault();
+          selectSet(j);
+          const nb = tablist.children[j];
+          if (nb) nb.focus();
+        });
+        return t;
       });
-      panel.setAttribute('aria-labelledby', `stk-tab-${activeTab}`);
-      clear(panel);
-      if (activeTab === CUSTOM_TAB) drawCustom();
-      else drawSet(activeTab);
+      append(tablist, tabButtons);
+      panel.setAttribute('aria-labelledby', `stk-tab-${setIdx}`);
+      albumCard.append(tablist, panel);
+      drawSet(a, sets[setIdx]);
     }
 
-    function drawSet(setKey) {
-      const list = store.getStickerCatalog().filter((s) => s.set === setKey);
+    function albumNote(a, tier) {
+      if (a.status === 'locked') {
+        return h('p', { class: 'alb-note is-locked' }, icon('lock', 20),
+          h('span', null, a.lockHint || '앞의 판을 다 모으면 열려', tier ? ' 반짝이 테두리가 생긴 스티커들이 기다리고 있어!' : ''));
+      }
+      if (a.status === 'offseason') {
+        const from = a.window && a.window.from ? monthDayKo(a.window.from) : '';
+        return h('p', { class: 'alb-note is-season' }, icon('calendar', 20),
+          h('span', null, from ? `지금은 시즌이 아니야. ${from}부터 다시 모을 수 있어. ` : '지금은 시즌이 아니야. ', '모은 스티커는 언제든 붙일 수 있어!'));
+      }
+      if (a.kind === 'seasonal' && isInSeason(a)) {
+        return h('p', { class: 'alb-note is-season' }, icon('calendar', 20),
+          h('span', null, a.status === 'done'
+            ? '이번 시즌 스티커를 다 모았어! 모은 스티커는 언제든 붙일 수 있어.'
+            : `${monthDayKo(a.window.endsOn)}까지만 나오는 계절 스티커야. 미션을 하면 가끔 나와!`));
+      }
+      if (a.status === 'done') {
+        return h('p', { class: 'alb-note' }, h('img', { src: 'assets/img/crown.png', alt: '', width: 22, height: 22 }),
+          h('span', null, `${albumTotal(a)}개를 다 모았어! 정말 대단해!`));
+      }
+      if (tier) {
+        return h('p', { class: 'alb-note is-glitter' }, h('img', { src: 'assets/img/sparkles.png', alt: '', width: 22, height: 22 }),
+          h('span', null, '반짝 판은 지금까지 모은 판을 반짝이 테두리로 다시 모으는 거야!'));
+      }
+      return null;
+    }
+
+    function selectSet(i) {
+      if (i === setIdx) return;
+      setIdx = i;
+      writeSession(TAB_KEY, String(i));
+      [...tablist.children].forEach((b, j) => {
+        b.setAttribute('aria-selected', String(j === i));
+        b.tabIndex = j === i ? 0 : -1;
+      });
+      panel.setAttribute('aria-labelledby', `stk-tab-${i}`);
+      const a = selectedAlbum();
+      if (a) drawSet(a, a.sets[i]);
+    }
+
+    function drawSet(a, set) {
+      clear(panel);
+      const list = (set && Array.isArray(set.stickers)) ? set.stickers : [];
       const grid = h('div', { class: 'stk-grid' });
       let lockedRare = false;
       for (const s of list) {
+        if (!s || typeof s.key !== 'string') continue;
         const ref = { type: 'catalog', key: s.key };
+        const name = s.name || '스티커';
+        const count = Math.max(0, Math.trunc(num(s.count)));
         if (s.owned) {
           const t = h('button', {
             type: 'button', class: ['stk-tile', s.rare && 'is-rare'],
-            'aria-label': `${s.name}${s.count > 1 ? `, ${s.count}개` : ''}${s.rare ? ', 희귀 스티커' : ''}`,
+            'aria-label': `${name}${count > 1 ? `, ${count}개` : ''}${s.rare ? ', 희귀 스티커' : ''}`,
           },
           stickerImg(ref, 56, { alt: '' }),
-          s.count > 1 ? h('span', { class: 'stk-qty', 'aria-hidden': 'true' }, `×${s.count}`) : null);
-          t.addEventListener('click', () => openStickerDetail(s));
+          count > 1 ? h('span', { class: 'stk-qty', 'aria-hidden': 'true' }, `×${count}`) : null);
+          t.addEventListener('click', () => openStickerDetail(s, a, set));
           grid.append(t);
         } else {
           if (s.rare) lockedRare = true;
           grid.append(h('div', {
             class: ['stk-tile', 'is-locked', s.rare && 'is-rare'], role: 'img',
-            'aria-label': s.rare ? '아직 못 모은 희귀 스티커. 특별한 날에 받을 수 있어' : '아직 못 모은 스티커',
+            'aria-label': s.rare ? '아직 못 모은 희귀 스티커' : '아직 못 모은 스티커',
           },
           stickerImg(ref, 56, { locked: true, alt: '' }),
           s.rare ? h('img', { class: 'stk-spark', src: 'assets/img/sparkles.png', alt: '', width: 22, height: 22 }) : null));
         }
       }
-      const ownedN = list.filter((s) => s.owned).length;
+      const ownedN = list.filter((s) => s && s.owned).length;
       append(panel,
-        h('p', { class: 'muted small' }, `${TABS.find((t) => t.key === setKey).name} ${ownedN} / ${list.length}`),
+        h('p', { class: 'muted small' }, `${set && set.name ? set.name : '스티커'} ${ownedN} / ${list.length}`),
         grid,
-        lockedRare ? h('p', { class: 'stk-hint' },
-          h('img', { src: 'assets/img/sparkles.png', alt: '' }), '반짝이 테두리 스티커는 특별한 날에 받을 수 있어') : null,
+        lockedRare && a.status !== 'locked' ? h('p', { class: 'stk-hint' },
+          h('img', { src: 'assets/img/sparkles.png', alt: '' }), '희귀 스티커는 목표를 이루거나, 나머지를 다 모으면 받을 수 있어') : null,
       );
     }
 
     function drawCustom() {
+      clear(customCard);
       const customs = store.getCustomStickers();
       const grid = h('div', { class: 'stk-grid' });
       if (!editMode) {
@@ -297,33 +558,34 @@ export default {
         customs.length ? (() => {
           const b = button(editMode ? '다 했어' : '지우기', {
             variant: editMode ? 'primary' : 'ghost', size: 'sm', icon: editMode ? 'check' : 'trash',
-            onClick: () => { editMode = !editMode; drawPanel(); focusEditToggle(); },
+            onClick: () => { editMode = !editMode; drawCustom(); focusEditToggle(); },
           });
           b.setAttribute('aria-pressed', String(editMode));
           b.classList.add('stk-edit-toggle');
           return b;
         })() : null,
       );
-      panel.append(head, grid,
+      customCard.append(head, grid,
         editMode
           ? h('p', { class: 'stk-hint' }, icon('info', 20), '지울 스티커를 눌러줘. 그 스티커를 붙인 기록이랑 꾸미기 페이지에서도 사라져.')
           : h('p', { class: 'stk-hint' }, h('img', { src: 'assets/img/sparkles.png', alt: '' }), '흰 종이에 그린 그림을 찍으면 배경이 깔끔하게 지워져!'));
     }
 
     function focusEditToggle() {
-      const b = panel.querySelector('.stk-edit-toggle');
+      const b = customCard.querySelector('.stk-edit-toggle');
       if (b) b.focus();
     }
 
     function drawBadges() {
       clear(badgeGrid);
       for (const b of store.getBadges()) {
+        const p = b.progress || { value: 0, target: 1 };
         const sub = b.earned
           ? h('span', { class: 'stk-badge__sub is-earned' }, '받았어!')
-          : h('span', { class: 'stk-badge__sub' }, `${Math.min(b.progress.value, b.progress.target)}/${b.progress.target}`);
+          : h('span', { class: 'stk-badge__sub' }, `${Math.min(p.value, p.target)}/${p.target}`);
         const t = h('button', {
           type: 'button', class: ['stk-badge', !b.earned && 'is-locked'],
-          'aria-label': b.earned ? `${b.name} 배지, 받았어` : `${b.name} 배지, ${b.progress.value}/${b.progress.target}`,
+          'aria-label': b.earned ? `${b.name} 배지, 받았어` : `${b.name} 배지, ${p.value}/${p.target}`,
         }, badgeMedal(b, { size: 56, locked: !b.earned }), h('span', { class: 'stk-badge__name' }, b.name), sub);
         t.querySelector('.medal').removeAttribute('role');
         t.querySelector('.medal').setAttribute('aria-hidden', 'true');
@@ -334,9 +596,13 @@ export default {
 
     function drawAll() {
       if (disposed) return;
-      drawHeader();
-      drawPanel();
+      const cur = loadAlbums();
+      drawSpeech(cur);
+      drawStrip();
+      drawAlbum();
+      drawCustom();
       drawBadges();
+      firstDraw = false;
     }
 
     // ---------- detail sheets ----------
@@ -347,17 +613,23 @@ export default {
       });
     }
 
-    function openStickerDetail(s) {
-      const setName = (STICKER_SETS.find((x) => x.key === s.set) || {}).name || '';
-      const first = s.firstAt ? formatDateKo(dateKeyOfISO(s.firstAt)) : '';
+    function openStickerDetail(s, a, set) {
+      let firstAt = null;
+      try { const o = store.getOwnedStickers().find((x) => x.key === s.key); firstAt = o ? o.firstAt : null; } catch { /* ignore */ }
+      const first = firstAt ? formatDateKo(dateKeyOfISO(firstAt)) : '';
+      const count = Math.max(0, Math.trunc(num(s.count)));
+      const img = stickerImg({ type: 'catalog', key: s.key }, 128, { alt: '', eager: true });
+      const tierCls = [...img.classList].find((k) => k.startsWith('glitter--'));
+      const tier = tierCls ? tierCls.slice(9) : null;
       ctx.sheet({
         title: '내 스티커',
         content: (api) => h('div', { class: 'stk-detail' },
-          h('div', { class: ['stk-detail__art', s.rare && 'is-rare'] }, stickerImg({ type: 'catalog', key: s.key }, 128, { alt: '' })),
-          h('h3', { class: 'stk-detail__name' }, s.name),
+          h('div', { class: ['stk-detail__art', s.rare && 'is-rare'] }, img, tier ? glitterSparkles(tier) : null),
+          h('h3', { class: 'stk-detail__name' }, s.name || '스티커'),
           h('div', { class: 'row wrap' },
-            pill(setName, 'var(--c-mollang-bg)'),
-            pill(`${s.count}개 모았어`, '#FFF1B8'),
+            pill(albumLabel(a), 'var(--c-mollang-bg)'),
+            set && set.name ? pill(set.name, '#F6F1FE') : null,
+            count ? pill(`${count}개 모았어`, '#FFF1B8') : null,
             s.rare ? h('span', { class: 'pill pill--rare' }, '희귀') : null),
           first ? h('p', { class: 'muted small' }, `처음 받은 날: ${first}`) : null,
           decorateButton(api),
@@ -370,7 +642,7 @@ export default {
       ctx.sheet({
         title: '내가 만든 스티커',
         content: (api) => h('div', { class: 'stk-detail' },
-          h('div', { class: 'stk-detail__art' }, stickerImg({ type: 'custom', id: c.id }, 128, { alt: '내가 만든 스티커' })),
+          h('div', { class: 'stk-detail__art' }, stickerImg({ type: 'custom', id: c.id }, 128, { alt: '내가 만든 스티커', eager: true })),
           made ? h('p', { class: 'muted small' }, `만든 날: ${made}`) : null,
           decorateButton(api),
         ),
@@ -379,7 +651,8 @@ export default {
 
     function openBadgeDetail(b) {
       const earnedDay = b.earnedAt ? formatDateKo(dateKeyOfISO(b.earnedAt)) : '';
-      const ratio = b.progress.target ? Math.min(1, b.progress.value / b.progress.target) : 0;
+      const p = b.progress || { value: 0, target: 1 };
+      const ratio = p.target ? Math.min(1, p.value / p.target) : 0;
       ctx.sheet({
         title: '배지',
         content: h('div', { class: 'stk-detail' },
@@ -389,8 +662,8 @@ export default {
           b.earned
             ? h('p', { class: 'muted small' }, earnedDay ? `${earnedDay}에 받았어!` : '받았어!')
             : h('div', { class: 'stack-sm', style: { width: '100%' } },
-              progressBar(ratio, { label: `${b.name}까지 ${b.progress.value}/${b.progress.target}` }),
-              h('p', { class: 'muted small' }, `지금 ${b.progress.value} / ${b.progress.target} · 조금씩 하면 금방이야!`)),
+              progressBar(ratio, { label: `${b.name}까지 ${p.value}/${p.target}` }),
+              h('p', { class: 'muted small' }, `지금 ${p.value} / ${p.target} · 조금씩 하면 금방이야!`)),
         ),
       });
     }
@@ -405,7 +678,7 @@ export default {
       if (!ok) return;
       await store.deleteCustomSticker(id);
       ctx.toast('스티커를 지웠어', { type: 'success' });
-      if (!store.getCustomStickers().length) { editMode = false; drawPanel(); }
+      if (!store.getCustomStickers().length) { editMode = false; drawCustom(); }
     }
 
     // ---------- custom sticker: make ----------
@@ -511,6 +784,8 @@ export default {
     // ---------- lifecycle ----------
     drawAll();
     ctx.onStoreChange(drawAll);
+    // Seasons start and end at midnight (e.g. Christmas ends after Jan 6): redraw when the day changes.
+    if (typeof ctx.onDayChange === 'function') ctx.onDayChange(drawAll);
 
     return () => {
       disposed = true;

@@ -4,7 +4,7 @@
 // Owner: screens-D.
 
 import { h, clear, formatMonthKo } from '../ui/dom.js';
-import { screenHeader, speech, button, icon, stickerImg, showError, toast } from '../ui/components.js';
+import { screenHeader, speech, button, icon, stickerImg, showError, toast, stickerPicker, ownedStickerGroups } from '../ui/components.js';
 import { play } from '../ui/sound.js';
 import { store } from '../core/store.js';
 import { LIMITS } from '../core/catalog.js';
@@ -62,6 +62,7 @@ const CSS = `
   touch-action: none; cursor: grab; -webkit-tap-highlight-color: transparent;
 }
 .deco-item img { width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; filter: drop-shadow(0 3px 3px rgba(91, 63, 160, .22)); }
+.deco-item .sticker-img.is-glitter { padding: 14%; }
 .deco-item.is-selected { outline: 2.5px dashed #7C5CC4; outline-offset: 3px; background: rgba(255, 255, 255, .28); }
 .deco-item.is-dragging { cursor: grabbing; z-index: 99; }
 .deco-item.is-dragging img { filter: drop-shadow(0 10px 10px rgba(91, 63, 160, .32)); }
@@ -88,20 +89,16 @@ const CSS = `
   content: ''; position: absolute; top: 4px; right: 6px; width: 10px; height: 10px; border-radius: 50%;
   background: #fff; box-shadow: 0 0 0 2.5px #E9718F;
 }
-.deco-tray-card { padding: 14px 0 10px; }
-.deco-tray-card .card__title { padding: 0 16px; }
+.deco-tray-card { padding: 14px 0 8px; }
+.deco-tray-card .card__title { padding: 0 16px; display: flex; align-items: center; gap: 6px; }
+.deco-tray-card__n { margin-left: auto; font-family: var(--font-body); font-size: 15px; color: var(--text-soft); }
+/* Vertical, grouped by album (sticky headers) so 400+ stickers stay easy to browse (albums-ui, 1.1.0). */
 .deco-tray {
-  display: flex; gap: 10px; overflow-x: auto; padding: 10px 16px 8px; scroll-snap-type: x proximity; scroll-padding-inline: 16px;
-  scrollbar-width: thin; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain;
+  max-height: min(320px, 48vh); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+  margin-top: 6px; padding: 0 12px 4px; scrollbar-width: thin; --spk-bg: #fff;
 }
-.deco-tray__item {
-  flex: none; width: 68px; height: 68px; border: 0; padding: 6px; border-radius: 18px;
-  background: var(--c-mollang-bg); scroll-snap-align: start; touch-action: manipulation;
-  transition: transform .12s ease;
-}
-.deco-tray__item:active { transform: scale(.9); }
-.deco-tray__item .sticker-img { width: 100%; height: 100%; }
-.deco-tray__item.is-custom { background: #FFF1F5; }
+.deco-tray .spk-tile.deco-tray__item { background: var(--c-mollang-bg); }
+.deco-tray .spk-tile.deco-tray__item.is-custom { background: #FFF1F5; }
 .deco-tray-empty { padding: 4px 16px 6px; }
 @media (prefers-reduced-motion: reduce) { .deco-item.is-new { animation: none; } }
 `;
@@ -251,10 +248,13 @@ export default {
     const statusCount = h('span', { class: 'num' });
     const status = h('div', { class: 'deco-status' }, statusLeft, statusCount);
 
-    const tray = h('div', { class: 'deco-tray', role: 'group', 'aria-label': '붙일 수 있는 스티커' });
+    const tray = h('div', { class: 'deco-tray' });
+    const trayCountEl = h('span', { class: 'deco-tray-card__n' });
     const trayCard = h('div', { class: 'card deco-tray-card' },
-      h('h2', { class: 'card__title' }, icon('heart', 20), '내 스티커'),
+      h('h2', { class: 'card__title' }, icon('heart', 20), '내 스티커', trayCountEl),
       tray);
+    let trayPicker = null;
+    let traySig = null;
 
     root.append(
       screenHeader({ title: `${mNum}월 꾸미기`, back: true, right: saveBtn }),
@@ -273,8 +273,7 @@ export default {
         dataset: { uid: it.uid },
         'aria-label': store.resolveSticker(it.ref).name,
         'aria-pressed': String(it.uid === selected),
-      }, stickerImg(it.ref, 96, { alt: '' }));
-      el.querySelector('img').loading = 'eager';
+      }, stickerImg(it.ref, 96, { alt: '', eager: true }));
       placeEl(el, it);
       el.addEventListener('pointerdown', onPointerDown);
       el.addEventListener('keydown', onItemKey);
@@ -329,12 +328,22 @@ export default {
     }
 
     function drawTray() {
+      const groups = ownedStickerGroups({ custom: 'first' });
+      const n = groups.reduce((sum, g) => sum + g.items.length, 0);
+      trayCount = n;
+      // Rebuild only when the owned stickers really changed (store events also come from saveMonth).
+      // Custom pictures are object URLs that the store re-creates when it re-reads the data (another tab,
+      // import): those URLs are part of the signature, so the tray never keeps a revoked one.
+      let urls = '';
+      try { urls = store.getCustomStickers().map((c) => c.url).join(','); } catch { /* keep '' */ }
+      const sig = `${groups.map((g) => `${g.id}:${g.items.map((it) => it.ref.key || it.ref.id).join(',')}`).join('|')}#${urls}`;
+      if (sig === traySig) return;
+      traySig = sig;
+      const keepScroll = tray.scrollTop;
+      if (trayPicker) { trayPicker.dispose(); trayPicker = null; }
       clear(tray);
-      const owned = store.getOwnedStickers().map((s) => ({ ref: { type: 'catalog', key: s.key }, name: s.name }));
-      const customs = store.getCustomStickers().map((c, i) => ({ ref: { type: 'custom', id: c.id }, name: `내가 만든 스티커 ${i + 1}`, custom: true }));
-      const all = [...owned, ...customs];
-      trayCount = all.length;
-      if (!all.length) {
+      trayCountEl.textContent = n ? `${n}개` : '';
+      if (!n) {
         tray.hidden = true;
         let empty = trayCard.querySelector('.deco-tray-empty');
         if (!empty) {
@@ -348,12 +357,13 @@ export default {
       tray.hidden = false;
       const empty = trayCard.querySelector('.deco-tray-empty');
       if (empty) empty.remove();
-      for (const s of all) {
-        const b = h('button', { type: 'button', class: ['deco-tray__item', s.custom && 'is-custom'], 'aria-label': `${s.name} 붙이기` },
-          stickerImg(s.ref, 56, { alt: '' }));
-        b.addEventListener('click', () => addSticker(s.ref));
-        tray.append(b);
-      }
+      trayPicker = stickerPicker({
+        groups, selected: false, size: 48, label: '붙일 수 있는 스티커', tileClass: 'deco-tray__item',
+        tileLabel: (it) => `${it.name || '스티커'} 붙이기`,
+        onPick: (ref) => addSticker(ref),
+      });
+      tray.append(trayPicker);
+      if (keepScroll) { trayPicker.flush(); tray.scrollTop = keepScroll; }
     }
 
     // ---------- edits ----------
@@ -597,6 +607,7 @@ export default {
 
     return () => {
       disposed = true;
+      if (trayPicker) trayPicker.dispose();
       endDrag({ commit: false });
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', onPageHide);

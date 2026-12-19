@@ -4,6 +4,7 @@
 import { h, clear, formatWon, formatPoints, formatDateKo } from '../ui/dom.js';
 import {
   screenHeader, speech, card, button, amountInput, stickerImg, icon, emptyState, charInfo, pill, leaveGuard,
+  stickerPicker, ownedStickerGroups,
 } from '../ui/components.js';
 import { store } from '../core/store.js';
 import { addDays, addYears } from '../core/dates.js';
@@ -72,13 +73,6 @@ const CSS = `
 }
 .rec-stkbtn:active { transform: scale(.94); }
 .rec-stkbtn.has-sticker { border: 2px solid var(--c-bori); background: var(--c-bori-bg); }
-.rec-stkgrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.rec-stk {
-  aspect-ratio: 1; min-height: 64px; border-radius: var(--r-md); border: 2px solid transparent; background: #FBF7FA;
-  display: flex; align-items: center; justify-content: center; padding: 4px; touch-action: manipulation;
-}
-.rec-stk[aria-pressed="true"] { border-color: var(--c-bori-text); background: var(--c-bori-bg); }
-.rec-stk img { width: 80%; height: 80%; }
 .rec-savebar {
   position: sticky; bottom: 0; z-index: 4;
   margin: 0 calc(-1 * var(--pad)); padding: 16px var(--pad) calc(10px + var(--safe-bottom));
@@ -420,31 +414,28 @@ export default {
       changed();
     }
     function openStickerSheet() {
+      // Every owned sticker grouped by album (newest first) + 내가 만든; tiles are drawn in chunks
+      // so the sheet opens at once even with 400+ stickers (albums-ui, 1.1.0).
+      let picker = null;
       ctx.sheet({
         title: '스티커 고르기',
+        onClose: () => { if (picker) picker.dispose(); },
         content: (s) => {
-          const owned = store.getOwnedStickers();
-          const custom = store.getCustomStickers();
-          const same = (a, b) => !!a && !!b && a.type === b.type && (a.key ?? a.id) === (b.key ?? b.id);
-          const tile = (ref, name) => {
-            const b = h('button', { type: 'button', class: 'rec-stk', 'aria-pressed': same(state.sticker, ref), 'aria-label': name },
-              stickerImg(ref, 52, { alt: '' }));
-            b.addEventListener('click', () => { state.sticker = ref; renderSticker(); s.close(); });
-            return b;
-          };
-          if (!owned.length && !custom.length) {
+          const groups = ownedStickerGroups({ custom: 'first' });
+          if (!groups.length) {
             return emptyState({
               characterId: 'mollang',
               text: '아직 모은 스티커가 없어. 미션을 하면 스티커를 받을 수 있어!',
               action: button('미션 보러 가기', { variant: 'soft', icon: 'star', onClick: () => ctx.navigate('/missions') }),
             });
           }
-          return h('div', { class: 'stack' },
-            owned.length ? h('h3', { class: 'card__title' }, `모은 스티커 ${owned.length}개`) : null,
-            owned.length ? h('div', { class: 'rec-stkgrid' }, owned.map((st) => tile({ type: 'catalog', key: st.key }, st.name))) : null,
-            custom.length ? h('h3', { class: 'card__title' }, '내가 만든 스티커') : null,
-            custom.length ? h('div', { class: 'rec-stkgrid' }, custom.map((c, i) => tile({ type: 'custom', id: c.id }, `내가 만든 스티커 ${i + 1}`))) : null,
+          picker = stickerPicker({
+            groups, selected: state.sticker, size: 48, label: '붙일 스티커', className: 'rec-picker',
+            onPick: (ref) => { state.sticker = ref; renderSticker(); s.close(); },
+          });
+          return h('div', { class: 'stack-sm' },
             state.sticker ? button('스티커 떼기', { variant: 'ghost', block: true, icon: 'close', onClick: () => { state.sticker = null; renderSticker(); s.close(); } }) : null,
+            picker,
           );
         },
       });

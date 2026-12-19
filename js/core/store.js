@@ -15,7 +15,7 @@
 
 import {
   BADGES, BADGE_MAP, CATEGORY_COLORS, CHARACTERS, CHARACTER_MAP, DEFAULT_CATEGORIES, DEFAULT_MISSIONS,
-  DEFAULT_NICKNAME, DEFAULT_SETTINGS, GOAL_IMAGE_MAP, LIMITS, MISSION_ICONS, PLACEHOLDER_STICKER, STICKERS,
+  DEFAULT_NICKNAME, DEFAULT_SETTINGS, GOAL_IMAGE_MAP, LIMITS, MISSION_ICONS, PLACEHOLDER_STICKER,
   STICKER_MAP, characterImagePath, stickerImagePath,
 } from './catalog.js';
 import {
@@ -29,7 +29,10 @@ import {
   autoSaveAmount, checkInvariants, computeBalances, exchangeWon, formatNumber, formatWon, isIntInRange, isValidAmount,
   minPointsForOneWon,
 } from './money.js';
-import { badgeProgress, countedDays, isStreakBadge, newlyEarnedBadges, pickSticker, rewardStats } from './rewards.js';
+import {
+  albumState, badgeProgress, buildAlbumModel, countedDays, defaultAlbumModel, glitterAlbum, isStreakBadge,
+  newlyCompletedAlbums, newlyEarnedBadges, pickAward, resolveStickerKey, rewardStats,
+} from './rewards.js';
 import { getAdvice as adviceFor } from './advice.js';
 import {
   buildBackup, decodeBackupBlobs, metaRecords, normalizeDecorationItem, normalizeGoalIcon, normalizeStickerRef,
@@ -92,7 +95,7 @@ export const ERROR_MESSAGES = Object.freeze({
   NOT_CHALLENGE: '타이머가 없는 미션이야.',
   DATE_NOT_ALLOWED: '미션은 오늘이나 어제 것만 체크할 수 있어.',
   ALREADY_DONE: '이미 한 미션이야! 정말 잘했어.',
-  UNDO_TODAY_ONLY: '오늘 한 미션만 되돌릴 수 있어.',
+  UNDO_TODAY_ONLY: '오늘이나 어제 한 미션만 되돌릴 수 있어.',
   POINTS_ALREADY_SPENT: '그 포인트는 벌써 돈으로 바꿔서 되돌릴 수 없어.',
   TIMER_RUNNING: '이미 진행 중인 도전이 있어.',
   NO_TIMER: '진행 중인 도전이 없어.',
@@ -212,6 +215,8 @@ class Store {
   #dbSubs = new Set();
   #version = 0;
   #memo = { key: null };
+  #albumMemo = { key: null, state: null, awardCounts: null };
+  #model; // sticker album model (SPEC-ALBUMS): built from options.albums (tests) or js/core/albums.js
   #urls = new Map(); // cacheKey → { blob, url }
   #persisted = null;
   #lastRecord = null; // { tx, spendableBefore } for 'afterRecord' advice
@@ -221,6 +226,7 @@ class Store {
 
   constructor(options = {}) {
     this.#opts = { dbName: DB_NAME, now: () => new Date(), random: Math.random, ...options };
+    this.#model = options.albums ? buildAlbumModel(options.albums) : defaultAlbumModel();
     // Bind every method so screens can pass them around as callbacks.
     for (const name of Object.getOwnPropertyNames(Store.prototype)) {
       if (name !== 'constructor' && typeof this[name] === 'function') this[name] = this[name].bind(this);
@@ -526,6 +532,28 @@ class Store {
     return this.#derived().balances;
   }
 
+  /**
+   * Memoized album state (SPEC-ALBUMS §C) for the current cache revision and day: derived from the
+   * owned sticker keys, never stored. Also the award count per key (for `count` fields).
+   */
+  #albums() {
+    const today = this.todayKey();
+    const key = `${this.#version}|${today}`;
+    if (this.#albumMemo.key === key) return this.#albumMemo;
+    const awardCounts = new Map(); // key → { count, firstAt }
+    for (const a of this.#s.stickerAwards.values()) {
+      const cur = awardCounts.get(a.key);
+      if (!cur) awardCounts.set(a.key, { count: 1, firstAt: a.createdAt });
+      else {
+        cur.count++;
+        if (a.createdAt < cur.firstAt) cur.firstAt = a.createdAt;
+      }
+    }
+    const state = albumState(this.#model, new Set(awardCounts.keys()), today);
+    this.#albumMemo = { key, state, awardCounts };
+    return this.#albumMemo;
+  }
+
   #goalSaved(goalId) {
     return this.#balances().goalSaved.get(goalId) || 0;
   }
@@ -579,7 +607,7 @@ class Store {
 
   #checkStickerRef(ref) {
     if (ref == null) return null;
-    const n = normalizeStickerRef(ref);
+    const n = normalizeStickerRef(ref, this.#model);
     if (!n) fail('INVALID_STICKER');
     if (n.type === 'custom' && !this.#s.customStickers.has(n.id)) fail('INVALID_STICKER');
     return n;
@@ -655,13 +683,31 @@ class Store {
     return new Set([...awards.values()].map((a) => a.key));
   }
 
-  /** New sticker award record + celebration info. `owned` is updated in place. */
-  #newAward(source, owned, { set = null, rare = false } = {}) {
-    const key = pickSticker({ owned, random: this.#opts.random, set, rare });
+  /**
+   * New sticker award record + celebration info. `owned` is updated in place.
+   * The key comes from the albums (SPEC-ALBUMS §D): current regular/glitter album and the active
+   * seasonal edition on today's date, 50/50.
+   */
+  #newAward(source, owned, { rare = false } = {}) {
+    const key = pickAward({ owned, todayKey: this.todayKey(), random: this.#opts.random, rare, model: this.#model });
     owned.add(key);
     const rec = { id: newId(), key, source, createdAt: this.#nowISO() };
-    const s = STICKER_MAP.get(key);
+    const s = resolveStickerKey(key, this.#model);
     return { rec, info: { key, name: s.name, rare: s.rare } };
+  }
+
+  /** Badge statistics of a state view (records + owned stickers for the album badges). */
+  #stats(view) {
+    return rewardStats({
+      transactions: view.transactions.values(),
+      missionLogs: view.missionLogs.values(),
+      exchanges: view.exchanges.values(),
+      goals: view.goals.values(),
+      noSpendDays: view.noSpendDays.values(),
+      months: view.months.values(),
+      stickerAwards: view.stickerAwards.values(),
+      model: this.#model,
+    }, this.todayKey());
   }
 
   /**
@@ -669,30 +715,33 @@ class Store {
    * and return the rewards object for the UI.
    */
   #finalizeRewards(ops, { stickers = [], points } = {}) {
-    const view = this.#project(ops);
-    const stats = rewardStats({
-      transactions: view.transactions.values(),
-      missionLogs: view.missionLogs.values(),
-      exchanges: view.exchanges.values(),
-      goals: view.goals.values(),
-      noSpendDays: view.noSpendDays.values(),
-      months: view.months.values(),
-    }, this.todayKey());
-    const newKeys = newlyEarnedBadges(stats, new Set(view.badges.keys()));
+    let view = this.#project(ops);
     const at = this.#nowISO();
     const badges = [];
-    for (const key of newKeys) {
-      ops.push(put('badges', { key, earnedAt: at }));
-      badges.push({ key, name: BADGE_MAP.get(key).name });
-    }
     const allStickers = [...stickers];
-    if (newKeys.some(isStreakBadge)) {
-      const { rec, info } = this.#newAward('streak', this.#ownedKeys(view.stickerAwards));
+    let bonusGiven = false;
+    // Pass 2 only runs after a streak bonus sticker: it may complete an album (album badges).
+    for (let pass = 0; pass < 2; pass++) {
+      const newKeys = newlyEarnedBadges(this.#stats(view), new Set(view.badges.keys()));
+      for (const key of newKeys) {
+        ops.push(put('badges', { key, earnedAt: at }));
+        badges.push({ key, name: BADGE_MAP.get(key).name });
+      }
+      if (bonusGiven || !newKeys.some(isStreakBadge)) break;
+      bonusGiven = true;
+      // streak_30 brings a rare sticker; the other streak badges a normal one (one bonus per action).
+      const { rec, info } = this.#newAward('streak', this.#ownedKeys(view.stickerAwards), { rare: newKeys.includes('streak_30') });
       ops.push(put('stickerAwards', rec));
       allStickers.push(info);
+      view = this.#project(ops);
     }
     const rewards = { stickers: allStickers, badges };
     if (points) rewards.points = points;
+    if (allStickers.length) {
+      const albums = newlyCompletedAlbums(this.#model, allStickers.map((x) => x.key), this.#ownedKeys(),
+        this.#ownedKeys(view.stickerAwards));
+      if (albums.length) rewards.albums = albums;
+    }
     return rewards;
   }
 
@@ -848,22 +897,186 @@ class Store {
     return g ? this.#goalView(g) : null;
   }
 
-  getOwnedStickers() {
-    const byKey = new Map();
-    for (const a of this.#s.stickerAwards.values()) {
-      const cur = byKey.get(a.key);
-      if (!cur) byKey.set(a.key, { count: 1, firstAt: a.createdAt });
-      else {
-        cur.count++;
-        if (a.createdAt < cur.firstAt) cur.firstAt = a.createdAt;
-      }
-    }
-    return STICKERS.filter((s) => byKey.has(s.key)).map((s) => ({ ...s, ...byKey.get(s.key) }));
+  /** One public sticker entry of the catalog / owned list. */
+  #stickerEntry(st, album, set, awardCounts) {
+    const legacy = STICKER_MAP.get(st.key);
+    const a = awardCounts.get(st.key);
+    return {
+      key: st.key,
+      name: st.name,
+      set: legacy ? legacy.set : set.id, // the 24 stickers of 1.0.x keep their set key
+      rare: st.rare,
+      src: st.src,
+      albumId: album.id,
+      glitterRound: st.glitterRound || 0,
+      owned: Boolean(a),
+      count: a ? a.count : 0,
+      firstAt: a ? a.firstAt : null,
+    };
   }
 
+  /** Every album sticker (regular, seasonal) plus owned glitter stickers, in album order. */
+  #catalogEntries() {
+    const { awardCounts, state } = this.#albums();
+    const out = [];
+    const addAlbum = (album, onlyOwned) => {
+      for (const set of album.sets) {
+        for (const st of set.stickers) {
+          if (onlyOwned && !awardCounts.has(st.key)) continue;
+          out.push(this.#stickerEntry(st, album, set, awardCounts));
+        }
+      }
+    };
+    for (const a of this.#model.regular) addAlbum(a, false);
+    for (const id of this.#model.seasonIds) for (const a of this.#model.seasonal.get(id) || []) addAlbum(a, false);
+    for (const k of [...state.glitterOwned.keys()].sort((x, y) => x - y)) {
+      const a = glitterAlbum(this.#model, k);
+      if (a) addAlbum(a, true);
+    }
+    return out;
+  }
+
+  /**
+   * Owned album stickers: `[{ key, name, set, rare, count, firstAt, albumId, glitterRound, src }]` in album
+   * order (regular, seasonal, glitter). Keys unknown to this version are left out.
+   */
+  getOwnedStickers() {
+    return this.#catalogEntries().filter((e) => e.owned).map(({ owned, ...rest }) => rest);
+  }
+
+  /** All regular + seasonal stickers and owned glitter ones: `{ key, name, set, rare, owned, count, albumId, glitterRound, src }`. */
   getStickerCatalog() {
-    const owned = new Map(this.getOwnedStickers().map((s) => [s.key, s.count]));
-    return STICKERS.map((s) => ({ ...s, owned: owned.has(s.key), count: owned.get(s.key) || 0 }));
+    return this.#catalogEntries().map(({ firstAt, ...rest }) => rest);
+  }
+
+  /** Public album view (SPEC-ALBUMS §E). */
+  #albumView(album, rec, status, { window = null, lockHint = null } = {}) {
+    const { awardCounts } = this.#albums();
+    return {
+      id: album.id,
+      kind: album.kind,
+      no: album.no ?? null,
+      name: album.name,
+      season: album.season ?? null,
+      edition: album.edition ?? null,
+      glitterRound: album.glitterRound || 0,
+      status,
+      ownedCount: rec ? rec.count : 0,
+      total: album.total,
+      window,
+      lockHint,
+      sets: album.sets.map((set) => ({
+        id: set.id,
+        name: set.name,
+        stickers: set.stickers.map((st) => {
+          const a = awardCounts.get(st.key);
+          return { key: st.key, name: st.name, rare: st.rare, src: st.src, owned: Boolean(a), count: a ? a.count : 0, glitterRound: st.glitterRound || 0 };
+        }),
+      })),
+    };
+  }
+
+  #seasonalView(album, season) {
+    const { state } = this.#albums();
+    const rec = state.info.get(album.id);
+    const win = { from: season.season.from, to: season.season.to, endsOn: season.inSeason ? season.endsOn : null };
+    let status;
+    let lockHint = null;
+    if (rec.complete) status = 'done';
+    else if (season.active === album) status = 'current';
+    else if (!season.inSeason) {
+      status = 'offseason';
+      const [m, d] = String(season.season.from).split('-').map(Number);
+      lockHint = `${m}월 ${d}일부터 다시 모을 수 있어`;
+    } else if (rec.unlocked) status = 'open';
+    else { status = 'locked'; lockHint = '앞 판을 다 모으면 열려'; }
+    return this.#albumView(album, rec, status, { window: win, lockHint });
+  }
+
+  #regularView(album) {
+    const { state } = this.#albums();
+    const rec = state.info.get(album.id);
+    let status;
+    let lockHint = null;
+    if (rec.complete) status = 'done';
+    else if (state.current === album) status = 'current';
+    else if (rec.unlocked) status = 'open';
+    else {
+      status = 'locked';
+      lockHint = `${this.#model.regular[album.index - 1].no}판을 다 모으면 열려`;
+    }
+    return this.#albumView(album, rec, status, { lockHint });
+  }
+
+  /** Glitter album k (0-based) with its derived status (also for albums nobody has started). */
+  #glitterView(k) {
+    const { state } = this.#albums();
+    const album = glitterAlbum(this.#model, k);
+    if (!album) return null;
+    const R = this.#model.regular.length;
+    const rec = state.glitterInfo.get(k) || {
+      album, count: 0, complete: false,
+      unlocked: k === 0 ? state.allRegularDone : Boolean(state.glitterInfo.get(k - 1) && state.glitterInfo.get(k - 1).complete),
+    };
+    let status;
+    let lockHint = null;
+    if (rec.complete) status = 'done';
+    else if (state.current === album) status = 'current';
+    else if (rec.unlocked) status = 'open';
+    else {
+      status = 'locked';
+      lockHint = k === 0 ? `${this.#model.regular[R - 1].no}판까지 다 모으면 열려` : '앞의 반짝 판을 다 모으면 열려';
+    }
+    return this.#albumView(album, rec, status, { lockHint });
+  }
+
+  /**
+   * Albums in display order (SPEC-ALBUMS §E): the seasonal edition(s) of seasons in their window first
+   * (the active one, or the newest one 'done' when the season is finished), regular a1…, unlocked
+   * glitter albums plus the next locked one as a teaser, then the other seasonal editions that have
+   * any owned sticker.
+   */
+  getAlbums() {
+    const { state } = this.#albums();
+    const out = [];
+    const shown = new Set();
+    for (const season of state.seasons) {
+      if (!season.inSeason || !season.editions.length) continue;
+      const album = season.active || season.editions[season.editions.length - 1].album;
+      out.push(this.#seasonalView(album, season));
+      shown.add(album.id);
+    }
+    for (const a of this.#model.regular) out.push(this.#regularView(a));
+    const glitterKs = [...state.glitterInfo.entries()].filter(([, r]) => r.unlocked).map(([k]) => k);
+    let teaser = 0; // the lowest glitter album that is not unlocked yet
+    while (state.glitterInfo.has(teaser) && state.glitterInfo.get(teaser).unlocked) teaser++;
+    glitterKs.push(teaser);
+    for (const k of glitterKs.sort((x, y) => x - y)) {
+      const v = this.#glitterView(k);
+      if (v) out.push(v);
+    }
+    for (const season of state.seasons) {
+      for (const rec of season.editions) {
+        if (shown.has(rec.album.id) || rec.count === 0) continue;
+        out.push(this.#seasonalView(rec.album, season));
+      }
+    }
+    return out;
+  }
+
+  /** `{ regular, seasonal }`: the album stickers go to now (glitter once every regular album is done) and the active seasonal edition or null. */
+  getCurrentAlbums() {
+    const { state } = this.#albums();
+    let regular = null;
+    if (state.current) {
+      regular = state.current.kind === 'glitter' ? this.#glitterView(state.current.index) : this.#regularView(state.current);
+    }
+    let seasonal = null;
+    if (state.activeSeasonal) {
+      const season = state.seasons.find((x) => x.active === state.activeSeasonal);
+      seasonal = this.#seasonalView(state.activeSeasonal, season);
+    }
+    return { regular, seasonal };
   }
 
   getCustomStickers() {
@@ -873,14 +1086,7 @@ class Store {
   }
 
   getBadges() {
-    const progress = badgeProgress(rewardStats({
-      transactions: this.#s.transactions.values(),
-      missionLogs: this.#s.missionLogs.values(),
-      exchanges: this.#s.exchanges.values(),
-      goals: this.#s.goals.values(),
-      noSpendDays: this.#s.noSpendDays.values(),
-      months: this.#s.months.values(),
-    }, this.todayKey()));
+    const progress = badgeProgress(this.#stats(this.#s));
     return BADGES.map((b) => {
       const rec = this.#s.badges.get(b.key);
       return {
@@ -1008,19 +1214,24 @@ class Store {
     return { won, autoSaved: autoSaveAmount(won, settings.autoSavePercent), minPoints: minPointsForOneWon(settings) };
   }
 
+  /**
+   * StickerRef → { url, name, glitterRound }. Album keys use their image (a glitter key: the base
+   * sticker's image, `glitterRound` ≥ 1 tells the UI which frame to draw); unknown → placeholder.
+   */
   resolveSticker(ref) {
-    if (ref && ref.type === 'catalog' && STICKER_MAP.has(ref.key)) {
-      return { url: stickerImagePath(ref.key), name: STICKER_MAP.get(ref.key).name };
+    if (ref && ref.type === 'catalog') {
+      const r = resolveStickerKey(ref.key, this.#model);
+      if (r) return { url: r.src, name: r.name, glitterRound: r.glitterRound };
     }
     if (ref && ref.type === 'image' && GOAL_IMAGE_MAP.has(ref.key)) {
-      return { url: stickerImagePath(ref.key), name: GOAL_IMAGE_MAP.get(ref.key).name };
+      return { url: stickerImagePath(ref.key), name: GOAL_IMAGE_MAP.get(ref.key).name, glitterRound: 0 };
     }
     if (ref && ref.type === 'custom') {
       const c = this.#s.customStickers.get(ref.id);
       const url = c ? this.#urlFor(`custom:${c.id}`, c.blob) : null;
-      if (url) return { url, name: '내가 만든 스티커' };
+      if (url) return { url, name: '내가 만든 스티커', glitterRound: 0 };
     }
-    return { url: PLACEHOLDER_STICKER, name: '스티커' };
+    return { url: PLACEHOLDER_STICKER, name: '스티커', glitterRound: 0 };
   }
 
   // ---------------------------------------------------------------- actions: profile & settings
@@ -1336,17 +1547,26 @@ class Store {
     });
   }
 
+  /**
+   * Today (dateKey omitted) or yesterday. A challenge mission can only be caught up for yesterday
+   * (catch-up = success: points, a 'challenge' sticker, elapsedSec null); today it needs the timer.
+   */
   completeMission(missionId, dateKey) {
     return this.#run(async () => {
       const mission = this.#liveMission(missionId);
       if (!mission.active) fail('MISSION_INACTIVE');
-      if (mission.challengeMinutes != null) fail('USE_TIMER');
       const today = this.todayKey();
+      const yesterday = addDays(today, -1);
       const date = dateKey ?? today;
-      if (date !== today && date !== addDays(today, -1)) fail('DATE_NOT_ALLOWED');
+      const challenge = mission.challengeMinutes != null;
+      if (challenge && date !== yesterday) {
+        if (date === today) fail('USE_TIMER');
+        fail('DATE_NOT_ALLOWED');
+      }
+      if (date !== today && date !== yesterday) fail('DATE_NOT_ALLOWED');
       if (this.#derived().logIndex.has(`${missionId}|${date}`)) fail('ALREADY_DONE');
 
-      const { rec, info } = this.#newAward('mission', this.#ownedKeys());
+      const { rec, info } = this.#newAward(challenge ? 'challenge' : 'mission', this.#ownedKeys());
       const log = {
         id: newId(), missionId, date, points: mission.points, stickerAwardId: rec.id, elapsedSec: null,
         createdAt: this.#nowISO(),
@@ -1358,13 +1578,14 @@ class Store {
     });
   }
 
+  /** Today or yesterday (local keys at call time); older → UNDO_TODAY_ONLY. */
   undoMission(missionId, dateKey) {
     return this.#run(async () => {
       // A deleted mission's logs are history: restore the mission first to undo one.
       if (isDeletedMission(this.#s.missions.get(missionId))) fail('MISSION_DELETED');
       const today = this.todayKey();
       const date = dateKey ?? today;
-      if (date !== today) fail('UNDO_TODAY_ONLY');
+      if (date !== today && date !== addDays(today, -1)) fail('UNDO_TODAY_ONLY');
       const log = this.#derived().logIndex.get(`${missionId}|${date}`);
       if (!log) fail('NOT_FOUND', undefined, '아직 하지 않은 미션이야.');
       if (this.#balances().points - log.points < 0) fail('POINTS_ALREADY_SPENT');
@@ -1410,7 +1631,7 @@ class Store {
         await this.#commit(ops, 'finishChallenge');
         return { success: false, reason, elapsedSec, limitSec, log: null, rewards: EMPTY_REWARDS() };
       }
-      const { rec, info } = this.#newAward('challenge', this.#ownedKeys(), { set: 'sky' });
+      const { rec, info } = this.#newAward('challenge', this.#ownedKeys());
       const log = {
         id: newId(), missionId: mission.id, date: today, points: mission.points, stickerAwardId: rec.id, elapsedSec,
         createdAt: this.#nowISO(),
@@ -1501,7 +1722,7 @@ class Store {
   // ---------------------------------------------------------------- actions: goals & jar
 
   #goalIcon(icon) {
-    const n = normalizeGoalIcon(icon);
+    const n = normalizeGoalIcon(icon, this.#model);
     if (!n) fail('INVALID_ICON');
     if (n.type === 'custom' && !this.#s.customStickers.has(n.id)) fail('INVALID_ICON');
     return n;
@@ -1734,7 +1955,7 @@ class Store {
       if (decoration !== undefined) {
         if (!Array.isArray(decoration)) fail('INVALID_DECORATION');
         if (decoration.length > LIMITS.decorationMax) fail('TOO_MANY_DECORATIONS');
-        next.decoration = decoration.map((item) => normalizeDecorationItem(item) || fail('INVALID_DECORATION'));
+        next.decoration = decoration.map((item) => normalizeDecorationItem(item, this.#model) || fail('INVALID_DECORATION'));
       }
       await this.#commit([put('months', next)], 'saveMonth');
       return { month: this.getMonth(month) };
@@ -1804,7 +2025,7 @@ class Store {
     return this.#run(async () => {
       const parsed = await parseBackupInput(fileOrText);
       if (!parsed.ok) fail('BACKUP_INVALID', { errors: parsed.errors }, `${parsed.errors[0]} 지금 기록은 그대로야.`);
-      const v = validateBackup(parsed.obj);
+      const v = validateBackup(parsed.obj, { model: this.#model });
       if (!v.ok) {
         fail('BACKUP_INVALID', { errors: v.errors }, `${ERROR_MESSAGES.BACKUP_INVALID} (${summarizeErrors(v.errors)})`);
       }

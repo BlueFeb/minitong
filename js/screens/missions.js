@@ -87,6 +87,11 @@ const CSS = `
 .m-deleted > summary { color: var(--text-soft); }
 .m-deleted .list-row__title { color: var(--text-soft); }
 .m-delete-zone { display: flex; flex-direction: column; gap: 10px; }
+.m-y-row { flex-wrap: wrap; row-gap: 8px; }
+.m-y-row .list-row__main { min-width: 120px; }
+.m-y-row .btn { white-space: nowrap; margin-left: auto; }
+.m-y-row .m-row-actions { margin-left: auto; }
+.m-y-row.is-done .list-row__icon { background: #FFE58A; color: var(--c-kong-text); }
 `;
 function ensureStyle() {
   if (document.getElementById(STYLE_ID)) return;
@@ -404,10 +409,9 @@ export default {
         }
       }
 
-      // Yesterday catch-up (completeMission allows yesterday; challenges need the timer).
-      const yKey = addDays(today, -1);
-      const yMissed = store.getMissionsForDate(yKey).filter((x) => x.mission.active && !isChallenge(x.mission) && !x.log);
-      if (yMissed.length) {
+      // Yesterday catch-up / undo (1.1.0): shown while yesterday has a mission still to check (challenges
+      // included: catch-up = success) or a done one (so 되돌리기 stays reachable).
+      if (yesterdayItems(addDays(today, -1)).length) {
         nodes.push(button('어제 한 미션 체크하기', { variant: 'ghost', icon: 'calendar', block: true, className: 'm-yesterday', onClick: openYesterday }));
       }
 
@@ -451,30 +455,59 @@ export default {
     document.addEventListener('visibilitychange', onVisible);
 
     // ---------------------------------------------------------------- yesterday sheet
+    // Rows: active missions (challenges too) not done yesterday, and every mission done yesterday
+    // (a paused one with a log included; deleted ones are left out by getMissionsForDate).
+    function yesterdayItems(yKey) {
+      return store.getMissionsForDate(yKey).filter((x) => x.log || x.mission.active);
+    }
+
+    function yesterdayRow({ mission, log }, yKey) {
+      const sub = [pointsLabel(mission.points), isChallenge(mission) ? `${mission.challengeMinutes}분 도전` : null].filter(Boolean).join(' · ');
+      const actions = log
+        ? h('div', { class: 'm-row-actions' },
+          pill(isChallenge(mission) ? '성공!' : '했어!', '#FFF1B8', { icon: 'check', textColor: '#7A5300' }),
+          button('되돌리기', {
+            variant: 'ghost', size: 'sm', icon: 'refresh', className: 'm-y-undo', ariaLabel: `어제 ${mission.name} 되돌리기`,
+            onClick: () => undo(mission, log),
+          }))
+        : button(isChallenge(mission) ? `${mission.challengeMinutes}분 안에 했어!` : '했어!', {
+          variant: 'primary', size: 'sm', icon: isChallenge(mission) ? 'timer' : 'check', className: 'm-y-do',
+          ariaLabel: isChallenge(mission) ? `어제 ${mission.name} ${mission.challengeMinutes}분 안에 했어` : `어제 ${mission.name} 했어`,
+          onClick: () => complete(mission, yKey),
+        });
+      return h('li', { class: ['list-row', 'm-y-row', log ? 'is-done' : ''], dataset: { mission: mission.id } },
+        h('span', { class: 'list-row__icon' }, icon(log ? 'check' : mission.icon, 22)),
+        h('div', { class: 'list-row__main' },
+          h('span', { class: 'list-row__title' }, mission.name),
+          h('span', { class: 'list-row__sub' }, sub)),
+        actions,
+      );
+    }
+
     function openYesterday() {
-      const yKey = addDays(today, -1);
+      const yKey = addDays(store.todayKey(), -1); // the day of the tap, not of the last draw
       const list = h('ul', { class: 'list' });
+      const empty = h('p', { class: 'm-hint', hidden: true }, '어제 할 수 있는 미션이 없어.');
       const drawList = () => {
-        const items = store.getMissionsForDate(yKey).filter((x) => x.mission.active && !isChallenge(x.mission));
-        clear(list).append(...items.map(({ mission, log }) => h('li', { class: 'list-row' },
-          h('span', { class: 'list-row__icon' }, icon(mission.icon, 22)),
-          h('div', { class: 'list-row__main' },
-            h('span', { class: 'list-row__title' }, mission.name),
-            h('span', { class: 'list-row__sub' }, pointsLabel(mission.points))),
-          log
-            ? pill('했어!', '#FFF1B8', { icon: 'check', textColor: '#7A5300' })
-            : button('했어!', { variant: 'primary', size: 'sm', icon: 'check', ariaLabel: `어제 ${mission.name} 했어`, onClick: () => complete(mission, yKey) }),
-        )));
+        const items = yesterdayItems(yKey);
+        empty.hidden = items.length > 0;
+        append(clear(list), ...items.map((x) => yesterdayRow(x, yKey)));
       };
       drawList();
       const off = ctx.onStoreChange(drawList);
-      ctx.sheet({
+      // Left open across midnight, "yesterday" is another day: close instead of offering the day before.
+      let offDay = () => {};
+      const api = ctx.sheet({
         title: '어제 한 미션 체크하기',
-        onClose: () => off(),
+        onClose: () => { off(); offDay(); },
         content: h('div', { class: 'stack' },
           h('p', { class: 'muted' }, `${formatDateKo(yKey)}에 했는데 깜빡한 미션이 있으면 체크해줘. 어제 것까지만 할 수 있어!`),
-          list),
+          h('p', { class: 'm-hint' }, '도전 미션은 정한 시간 안에 끝냈을 때만 체크해줘. 잘못 눌렀으면 되돌리기를 누르면 돼.'),
+          list, empty),
       });
+      if (typeof ctx.onDayChange === 'function') {
+        offDay = ctx.onDayChange(() => { if (api && typeof api.close === 'function') api.close(); });
+      }
     }
 
     // ---------------------------------------------------------------- manage sheet
