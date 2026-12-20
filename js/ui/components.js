@@ -318,11 +318,51 @@ export function albumDoneTitle(a) {
   return `${albumLabel(a) || '스티커 판'} 완성!`;
 }
 
-/** Representative sticker of an album: the first rare one (else the first). → { key, name, … } | null */
-export function albumArt(a) {
+/** key → firstAt (ISO) of every owned album sticker (for albumArt; build once per draw). */
+export function ownedFirstAt() {
+  const map = new Map();
+  try {
+    for (const o of store.getOwnedStickers()) {
+      if (o && typeof o.key === 'string') map.set(o.key, typeof o.firstAt === 'string' ? o.firstAt : '');
+    }
+  } catch (err) { console.error(err); }
+  return map;
+}
+
+/**
+ * Cover sticker of an album — only ever an OWNED one (v1.1.1: a child must not see a sticker before she
+ * gets it): the album's first sticker if owned, else the one received most recently (latest firstAt;
+ * ties → later in the album). No owned sticker → null (draw mysteryArt instead).
+ * `firstAt` = ownedFirstAt() result (optional; read from the store when left out).
+ */
+export function albumArt(a, firstAt = null) {
   const all = [];
-  for (const set of (a && Array.isArray(a.sets) ? a.sets : [])) for (const s of (set.stickers || [])) all.push(s);
-  return all.find((s) => s.rare) || all[0] || null;
+  for (const set of (a && Array.isArray(a.sets) ? a.sets : [])) for (const s of (set && Array.isArray(set.stickers) ? set.stickers : [])) {
+    if (s && typeof s.key === 'string') all.push(s);
+  }
+  const owned = all.filter((s) => s.owned === true);
+  if (!owned.length) return null;
+  if (all[0].owned === true) return all[0];
+  const times = firstAt instanceof Map ? firstAt : ownedFirstAt();
+  let best = null;
+  let bestAt = null;
+  for (const s of owned) {
+    const at = times.get(s.key) || '';
+    if (best === null || at >= bestAt) { best = s; bestAt = at; }
+  }
+  return best;
+}
+
+/**
+ * Picture for something not collected yet: no <img>, no name — a pastel "?" bubble with a tiny sparkle.
+ * mysteryArt(size, { rare }) → decorative <span class="mystery-art"> (aria-hidden; label the parent).
+ */
+export function mysteryArt(size = 54, { rare = false } = {}) {
+  return h('span', {
+    class: ['mystery-art', rare ? 'is-rare' : ''], 'aria-hidden': 'true', style: { '--size': `${size}px` },
+  },
+  h('span', { class: 'mystery-art__q' }, '?'),
+  h('span', { class: 'mystery-art__spark' }, icon('sparkle', Math.max(10, Math.round(size * 0.3)), { strokeWidth: 2.4 })));
 }
 
 /** 'MM-DD' or 'YYYY-MM-DD' → '1월 6일' ('' if malformed). */
@@ -1111,13 +1151,13 @@ const CHEERS = ['정말 잘했어!', '최고야!', '멋지다!', '대단해!', '
  */
 /** The album-complete card inside celebrate: ribbon, cover picture, label, name, full bar. */
 function albumDoneItem(info, a, i) {
-  const art = a ? albumArt(a) : null;
+  const art = a ? albumArt(a) : null; // owned only (a completed album: its first sticker)
   const tier = a && a.kind === 'glitter' ? glitterTier(albumRound(a)) : null;
   const total = a && Number.isSafeInteger(a.total) && a.total > 0 ? a.total : 24;
   return h('li', { class: ['reward', 'reward--album', a ? `is-${a.kind}` : ''], style: { '--i': i } },
     h('span', { class: 'reward-album__ribbon' }, '완성!'),
     h('span', { class: 'reward-album__art glitter-shine' },
-      art ? stickerImg({ type: 'catalog', key: art.key }, 66, { alt: '', eager: true }) : h('img', { src: 'assets/img/heartribbon.png', alt: '', width: 66, height: 66 }),
+      art ? stickerImg({ type: 'catalog', key: art.key }, 66, { alt: '', eager: true }) : mysteryArt(60),
       glitterSparkles(tier || 'gold')),
     h('span', { class: 'reward-album__text' },
       h('span', { class: 'reward-album__label' }, a ? albumLabel(a) : '스티커 판'),

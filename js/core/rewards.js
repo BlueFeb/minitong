@@ -320,7 +320,7 @@ function dateOn(year, md) {
 
 /**
  * Where `dateKey` stands in a season's yearly window { from: 'MM-DD', to: 'MM-DD' } (inclusive).
- * A window with from > to crosses the year end (12-01 … 01-06). Feb 29 is compared as '02-29', so
+ * A window with from > to crosses the year end (12-01 … 01-31). Feb 29 is compared as '02-29', so
  * it is inside a window only when the window covers it (a window ending '02-28' does not).
  * → { inSeason, endsOn: 'YYYY-MM-DD'|null } (endsOn = last day of the window that holds dateKey).
  */

@@ -296,6 +296,22 @@ body.has-tabbar .screen { padding-bottom: calc(var(--tabbar-h) + 40px + var(--sa
 /* ============================================================ stickers & medals */
 .sticker-img { width: var(--size); height: var(--size); object-fit: contain; display: block; user-select: none; -webkit-user-drag: none; }
 .sticker-img.is-locked { filter: grayscale(1) brightness(1.15) contrast(.4); opacity: .45; }
+/* v1.1.1: something not collected yet — a pastel "?" bubble, never the picture (mysteryArt in components.js) */
+.mystery-art {
+  position: relative; width: var(--size); height: var(--size); flex: none; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: radial-gradient(circle at 38% 32%, #FFFFFF 0 22%, #F3ECFF 60%, #E6DAFB 100%);
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .9), 0 2px 6px -3px rgba(124, 92, 196, .45);
+  color: #8E74CF; user-select: none;
+}
+.mystery-art__q { font-family: var(--font-title); font-size: calc(var(--size) * .52); line-height: 1; transform: translateY(4%); }
+.mystery-art__spark {
+  position: absolute; top: -6%; right: -8%; display: inline-flex; color: #F5B83D;
+  filter: drop-shadow(0 1px 0 #fff); animation: mystery-twinkle 2.6s ease-in-out infinite;
+}
+.mystery-art.is-rare { background: radial-gradient(circle at 38% 32%, #FFFFFF 0 20%, #FFF2C9 62%, #FFD9E6 100%); color: #C07A12; }
+@keyframes mystery-twinkle { 0%, 100% { transform: scale(.8) rotate(0); opacity: .7; } 50% { transform: scale(1.1) rotate(15deg); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .mystery-art__spark { animation: none; } }
 .medal {
   width: var(--size); height: var(--size); border-radius: 50%; flex: none;
   display: inline-flex; align-items: center; justify-content: center;

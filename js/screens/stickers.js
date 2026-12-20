@@ -6,6 +6,7 @@ import { h, clear, append, formatDateKo } from '../ui/dom.js';
 import {
   speech, card, button, pill, icon, stickerImg, badgeMedal, progressBar, guard, showError, isStoreError,
   glitterSparkles, glitterTier, albumLabel, albumTitle, albumBaseName, albumArt, monthDayKo, safeAlbums,
+  mysteryArt, ownedFirstAt,
 } from '../ui/components.js';
 import { play } from '../ui/sound.js';
 import { store } from '../core/store.js';
@@ -142,11 +143,45 @@ button.stk-tile:active { transform: scale(.94); }
   background: linear-gradient(#fff, #fff) padding-box, linear-gradient(135deg, #FFE58A, #FFC6D9 45%, #CDB8F5) border-box;
   box-shadow: 0 0 0 1px rgba(255, 217, 120, .25), var(--shadow-sm);
 }
-.stk-tile.is-rare.is-locked, .alb-panel .stk-tile.is-rare.is-locked {
-  background: linear-gradient(rgba(255,255,255,.75), rgba(255,255,255,.75)) padding-box, linear-gradient(135deg, #FFE9A8, #FFD6E4 45%, #E1D3FA) border-box;
-  box-shadow: none;
+/* v1.1.1 mystery slot (not collected yet): pastel dashed square + "?" bubble; no picture, no name. */
+.stk-tile.is-mystery, .alb-panel .stk-tile.is-mystery {
+  border: 2px dashed var(--m-line, #CDB9F1); box-shadow: none;
+  background: linear-gradient(160deg, var(--m-top), var(--m-bot));
 }
-.stk-spark { position: absolute; top: -7px; right: -6px; width: 22px; height: 22px; pointer-events: none; animation: stk-twinkle 2.4s ease-in-out infinite; }
+.stk-mystery--0 { --m-top: #FFF6F9; --m-bot: #FFE5EE; --m-line: #F3B6CA; --m-ink: #D2618A; }
+.stk-mystery--1 { --m-top: #FAF6FF; --m-bot: #EEE5FD; --m-line: #CDB9F1; --m-ink: #8E6FD3; }
+.stk-mystery--2 { --m-top: #F3FBF7; --m-bot: #E0F4E9; --m-line: #A6DBBF; --m-ink: #3E9A6E; }
+.stk-mystery--3 { --m-top: #F3F9FE; --m-bot: #E1EFFB; --m-line: #ADD1EE; --m-ink: #4A8AC0; }
+.stk-tile.is-mystery.is-rare, .alb-panel .stk-tile.is-mystery.is-rare {
+  --m-ink: #C4840F;
+  border: 3px solid transparent;
+  background: linear-gradient(160deg, #FFFCF1, #FFF0CF) padding-box, linear-gradient(135deg, #FFD95C, #FFB8CF 45%, #C7B0F5) border-box;
+  box-shadow: 0 0 0 1px rgba(255, 217, 120, .3);
+}
+.stk-mystery__bubble {
+  width: 58%; height: 58%; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  background: radial-gradient(circle at 36% 30%, #fff 0 45%, rgba(255,255,255,.75) 100%);
+  box-shadow: 0 3px 8px -4px var(--m-line), inset 0 -2px 0 rgba(0,0,0,.03);
+}
+.stk-mystery__q { font-family: var(--font-title); font-size: 26px; line-height: 1; color: var(--m-ink); transform: translateY(1px); }
+.stk-mystery__spark {
+  position: absolute; top: 9%; right: 10%; display: inline-flex; color: var(--m-ink); opacity: .7; pointer-events: none;
+  animation: stk-twinkle 2.6s ease-in-out infinite;
+}
+.stk-tile.is-rare .stk-mystery__spark { top: -9px; right: -8px; color: #F2A81D; opacity: 1; filter: drop-shadow(0 1px 0 #fff); }
+.stk-tile:nth-child(2n) .stk-mystery__spark { animation-delay: -1.3s; }
+.stk-mystery__no {
+  position: absolute; left: 8px; top: 5px; font-family: var(--font-title); font-size: 14px; line-height: 1;
+  color: var(--m-ink); opacity: .55; pointer-events: none;
+}
+.stk-tile.is-nudge { animation: stk-nudge .45s ease; }
+@keyframes stk-nudge { 0%, 100% { transform: none; } 25% { transform: rotate(-6deg) scale(.96); } 60% { transform: rotate(5deg); } }
+.alb-cover__art.is-mystery .mystery-art, .alb-top__art.is-mystery .mystery-art { background: radial-gradient(circle at 38% 32%, #fff 0 24%, rgba(255,255,255,.55) 70%, rgba(255,255,255,.2) 100%); }
+.is-kind-seasonal .mystery-art { color: #4A8AC0; }
+.is-kind-glitter .mystery-art { color: #C4840F; }
+.alb-cover.is-locked .mystery-art { color: #9A8CB0; }
+.stk-tab .mystery-art { box-shadow: none; }
+.stk-tab .mystery-art .mystery-art__spark { display: none; }
 @keyframes stk-twinkle { 0%, 100% { transform: scale(.85) rotate(0); opacity: .75; } 50% { transform: scale(1.1) rotate(12deg); opacity: 1; } }
 .stk-qty {
   position: absolute; right: 4px; bottom: 4px; min-width: 26px; padding: 0 6px; border-radius: 999px;
@@ -200,7 +235,7 @@ button.stk-tile:active { transform: scale(.94); }
 .stk-preview img { max-width: 172px; max-height: 172px; object-fit: contain; display: block; }
 .stk-preview.is-busy img { opacity: .4; }
 .stk-preview__wait { font-family: var(--font-title); color: var(--text-soft); text-align: center; padding: 0 16px; }
-@media (prefers-reduced-motion: reduce) { .stk-spark, .stk-tile.is-editing, .alb-cover__flag { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .stk-mystery__spark, .stk-tile.is-editing, .stk-tile.is-nudge, .alb-cover__flag { animation: none; } }
 `;
 
 function ensureStyle() {
@@ -243,6 +278,7 @@ export default {
     ensureStyle();
 
     let albums = [];
+    let firstAtMap = new Map(); // owned key → firstAt, refreshed with the albums (cover = newest owned)
     let selectedId = readSession(ALBUM_KEY);
     let setIdx = Math.max(0, Math.min(2, Math.trunc(num(readSession(TAB_KEY)))));
     let editMode = false;
@@ -290,6 +326,7 @@ export default {
     // ---------- data ----------
     function loadAlbums() {
       albums = safeAlbums().filter((a) => a && typeof a.id === 'string' && Array.isArray(a.sets));
+      firstAtMap = ownedFirstAt();
       let cur = null;
       try { cur = store.getCurrentAlbums(); } catch { cur = null; }
       const curRegular = cur && cur.regular ? albums.find((a) => a.id === cur.regular.id) : null;
@@ -316,16 +353,14 @@ export default {
     }
 
     function coverArt(a, size, { cls }) {
-      const art = albumArt(a);
+      // v1.1.1: only an OWNED sticker may be the cover (first sticker if owned, else the newest one);
+      // nothing owned yet (incl. locked albums and the glitter teaser) → a "?" mystery bubble, no <img>.
+      const art = albumArt(a, firstAtMap);
       const tier = tierOf(a);
       const locked = a.status === 'locked';
-      const wrap = h('span', { class: cls });
-      if (art) {
-        // A locked glitter album shows its shine as a teaser; other locked albums show a grey silhouette.
-        append(wrap, stickerImg({ type: 'catalog', key: art.key }, size, { alt: '', locked: locked && !tier, eager: true }));
-      } else {
-        append(wrap, h('img', { class: 'sticker-img', src: 'assets/img/heartribbon.png', alt: '', width: size, height: size }));
-      }
+      const wrap = h('span', { class: [cls, art ? '' : 'is-mystery', `is-kind-${a.kind}`] });
+      if (art) append(wrap, stickerImg({ type: 'catalog', key: art.key }, size, { alt: '', eager: true }));
+      else append(wrap, mysteryArt(size));
       if (tier) wrap.append(glitterSparkles(tier));
       if (locked) wrap.append(h('span', { class: 'alb-cover__lock' }, icon('lock', 16)));
       return wrap;
@@ -423,12 +458,14 @@ export default {
       if (setIdx >= sets.length) setIdx = 0;
       clear(tablist);
       const tabButtons = sets.map((set, i) => {
-        const art = (set.stickers || []).find((s) => !s.rare) || (set.stickers || [])[0];
+        // Tab picture: an owned sticker of the set (first non-rare one, as before) or a tiny "?" — never an un-owned picture.
+        const own = (set.stickers || []).filter((s) => s && s.owned === true && typeof s.key === 'string');
+        const art = own.find((s) => !s.rare) || own[0] || null;
         const t = h('button', {
           type: 'button', role: 'tab', class: 'chip stk-tab', id: `stk-tab-${i}`,
           'aria-controls': 'stk-panel', 'aria-selected': String(i === setIdx), tabindex: i === setIdx ? '0' : '-1',
         },
-        art ? stickerImg({ type: 'catalog', key: art.key }, 26, { alt: '', locked: !art.owned && !tier, eager: true }) : null,
+        art ? stickerImg({ type: 'catalog', key: art.key }, 26, { alt: '', eager: true }) : mysteryArt(26),
         h('span', { class: 'stk-tab__t' }, set.name || `${i + 1}번 묶음`));
         t.addEventListener('click', () => selectSet(i));
         t.addEventListener('keydown', (e) => {
@@ -496,8 +533,10 @@ export default {
       const list = (set && Array.isArray(set.stickers)) ? set.stickers : [];
       const grid = h('div', { class: 'stk-grid' });
       let lockedRare = false;
+      let slot = 0;
       for (const s of list) {
         if (!s || typeof s.key !== 'string') continue;
+        slot++;
         const ref = { type: 'catalog', key: s.key };
         const name = s.name || '스티커';
         const count = Math.max(0, Math.trunc(num(s.count)));
@@ -511,13 +550,19 @@ export default {
           t.addEventListener('click', () => openStickerDetail(s, a, set));
           grid.append(t);
         } else {
+          // v1.1.1 mystery slot: no picture, no name, not even the image URL in the DOM — the surprise is
+          // kept until she gets it. Tapping only says how stickers come.
           if (s.rare) lockedRare = true;
-          grid.append(h('div', {
-            class: ['stk-tile', 'is-locked', s.rare && 'is-rare'], role: 'img',
-            'aria-label': s.rare ? '아직 못 모은 희귀 스티커' : '아직 못 모은 스티커',
+          const t = h('button', {
+            type: 'button',
+            class: ['stk-tile', 'is-locked', 'is-mystery', `stk-mystery--${(slot - 1) % 4}`, s.rare && 'is-rare'],
+            'aria-label': s.rare ? '아직 못 받은 특별한 스티커' : '아직 못 받은 스티커',
           },
-          stickerImg(ref, 56, { locked: true, alt: '' }),
-          s.rare ? h('img', { class: 'stk-spark', src: 'assets/img/sparkles.png', alt: '', width: 22, height: 22 }) : null));
+          h('span', { class: 'stk-mystery__bubble', 'aria-hidden': 'true' }, h('span', { class: 'stk-mystery__q' }, '?')),
+          h('span', { class: 'stk-mystery__spark', 'aria-hidden': 'true' }, icon('sparkle', s.rare ? 18 : 14, { strokeWidth: 2.4 })),
+          h('span', { class: 'stk-mystery__no', 'aria-hidden': 'true' }, String(slot)));
+          t.addEventListener('click', () => mysteryTapped(t, a, s.rare));
+          grid.append(t);
         }
       }
       const ownedN = list.filter((s) => s && s.owned).length;
@@ -527,6 +572,18 @@ export default {
         lockedRare && a.status !== 'locked' ? h('p', { class: 'stk-hint' },
           h('img', { src: 'assets/img/sparkles.png', alt: '' }), '희귀 스티커는 목표를 이루거나, 나머지를 다 모으면 받을 수 있어') : null,
       );
+    }
+
+    function mysteryTapped(tile, a, rare) {
+      tile.classList.remove('is-nudge');
+      void tile.offsetWidth; // restart the wiggle
+      tile.classList.add('is-nudge');
+      // Why it can't come yet comes first (locked album, season over) — also for a rare slot (review-v111 L1).
+      let text = '아직 못 받은 스티커야. 미션을 하면 받을 수 있어!';
+      if (a.status === 'locked') text = '아직 못 받은 스티커야. 앞의 판을 다 모으면 받을 수 있어!';
+      else if (a.status === 'offseason' && a.window && a.window.from) text = `아직 못 받은 스티커야. ${monthDayKo(a.window.from)}부터 미션을 하면 받을 수 있어!`;
+      else if (rare) text = '특별한 날에 받을 수 있는 스티커야!';
+      ctx.toast(text);
     }
 
     function drawCustom() {
@@ -784,7 +841,7 @@ export default {
     // ---------- lifecycle ----------
     drawAll();
     ctx.onStoreChange(drawAll);
-    // Seasons start and end at midnight (e.g. Christmas ends after Jan 6): redraw when the day changes.
+    // Seasons start and end at midnight (e.g. Christmas ends after Jan 31): redraw when the day changes.
     if (typeof ctx.onDayChange === 'function') ctx.onDayChange(drawAll);
 
     return () => {

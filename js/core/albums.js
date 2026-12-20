@@ -10,8 +10,8 @@ export const ALBUM_STICKER_COUNT = 24;
 /** Season windows as 'MM-DD' (inclusive, compared literally). xmas crosses the year end.
  *  Feb 29 is outside a window that ends on 02-28; a window ending on 02-29 ends on 02-28 in common years. */
 export const SEASONS = Object.freeze({
-  xmas: Object.freeze({ name: '크리스마스·겨울', from: '12-01', to: '01-06' }),
-  newyear: Object.freeze({ name: '설날', from: '01-20', to: '02-28' }),
+  xmas: Object.freeze({ name: '크리스마스·겨울', from: '12-01', to: '01-31' }),
+  newyear: Object.freeze({ name: '설날', from: '02-01', to: '02-28' }),
   spring: Object.freeze({ name: '봄꽃', from: '03-15', to: '04-30' }),
   summer: Object.freeze({ name: '여름 바다', from: '07-01', to: '08-31' }),
   autumn: Object.freeze({ name: '가을', from: '10-01', to: '11-15' }),
